@@ -1,0 +1,14 @@
+/project/Library/
+/project/Temp/
+/project/Logs/
+/project/Obj/
+/project/UserSettings/
+/project/Build/
+/project/Builds/
+/project/.vs/
+/project/*.csproj
+/project/*.sln
+/project/*.slnx
+/project/*.user
+*.blend[0-9]*
+__pycache__/

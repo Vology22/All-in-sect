@@ -1,0 +1,17 @@
+{
+  "character": "SPIDER_Grandpa",
+  "source_body_arms_head_and_uv_preserved_exactly": true,
+  "triangles": 1316,
+  "exports": {
+    "glb": {
+      "reimport_passed": true,
+      "triangles": 1316,
+      "uv_and_texture": true
+    },
+    "fbx": {
+      "reimport_passed": true,
+      "triangles": 1316,
+      "uv_and_texture": true
+    }
+  }
+}

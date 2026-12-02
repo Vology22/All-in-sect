@@ -1,0 +1,15 @@
+{
+  "character": "ANT_Starter",
+  "pose": "T-pose",
+  "rigged": false,
+  "abdomen_contacts_torso": true,
+  "abdomen_axis_length_m": 0.49,
+  "abdomen_rearward_tilt_degrees": 41.3,
+  "source_file": "C:/project/All_In_sect/All_Characters \u2014 \u043a\u043e\u043f\u0438\u044f.blend",
+  "unchanged_vertices_exact": true,
+  "topology_and_uv_unchanged": true,
+  "edited_vertex_count": 60,
+  "anatomy_updated": true,
+  "triangles": 1356,
+  "vertices": 706
+}

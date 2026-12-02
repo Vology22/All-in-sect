@@ -1,0 +1,17 @@
+{
+  "character": "MANTIS_ClubOwner",
+  "source_body_arms_head_and_uv_preserved_exactly": true,
+  "triangles": 1324,
+  "exports": {
+    "glb": {
+      "reimport_passed": true,
+      "triangles": 1324,
+      "uv_and_texture": true
+    },
+    "fbx": {
+      "reimport_passed": true,
+      "triangles": 1324,
+      "uv_and_texture": true
+    }
+  }
+}
