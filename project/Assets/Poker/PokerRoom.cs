@@ -6,6 +6,7 @@ namespace AllInSect
     {
         public Camera playerCamera;
         public Transform cardLayout;
+        [Min(0)] public float holeCardDistance = .39f;
         public Transform[] viewpoints;
         public GameObject[] seatedCharacters;
     }

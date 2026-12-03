@@ -29,11 +29,14 @@ namespace AllInSect
             for (int i = 0; i < board.Length; i++)
                 board[i] = new CardVisual(layout, cardFace, cardBack, new Vector3((i - 2) * .079f, 0, 0));
             for (int player = 0; player < 2; player++)
-            for (int card = 0; card < 2; card++)
             {
-                float side = player == 0 ? 1 : -1;
-                hands[player, card] = new CardVisual(layout, cardFace, cardBack,
-                    new Vector3(side * ((card - .5f) * .078f), 0, side * -.39f));
+                Vector3 towardSeat = layout.InverseTransformPoint(room.viewpoints[player].position);
+                towardSeat.y = 0;
+                towardSeat.Normalize();
+                Vector3 right = Vector3.Cross(towardSeat, Vector3.up);
+                for (int card = 0; card < 2; card++)
+                    hands[player, card] = new CardVisual(layout, cardFace, cardBack,
+                        towardSeat * room.holeCardDistance + right * ((card - .5f) * .078f));
             }
 
             UseSeat(0);
