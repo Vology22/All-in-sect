@@ -97,7 +97,7 @@ namespace AllInSect
             opponentStats.text = hasOpponent
                 ? $"{state.opponentStack:N0} CHIPS     BET {state.opponentBet:N0}"
                 : "Waiting for another player";
-            opponentDealer.SetActive(hasOpponent && !state.button);
+            opponentDealer.SetActive(hasOpponent && state.street != "Waiting" && !state.button);
             playerName.text = state.name;
             playerStats.text = $"{state.stack:N0} CHIPS     BET {state.bet:N0}";
             playerDealer.SetActive(state.button);
@@ -171,8 +171,7 @@ namespace AllInSect
             var scaler = canvasObject.GetComponent<CanvasScaler>();
             scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
             scaler.referenceResolution = new Vector2(1600, 900);
-            scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
-            scaler.matchWidthOrHeight = 0;
+            scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.Expand;
             scaler.referencePixelsPerUnit = 100;
 
             if (EventSystem.current == null)
@@ -251,6 +250,7 @@ namespace AllInSect
             var messageRect = tableMessageRoot.GetComponent<RectTransform>();
             Anchor(messageRect, new Vector2(.5f, 1), new Vector2(0, -330), new Vector2(560, 48));
             tableMessage = Text(tableMessageRoot.transform, "Message", "", 16, Cream, TextAlignmentOptions.Center);
+            tableMessage.richText = false;
             tableMessage.textWrappingMode = TextWrappingModes.Normal;
             Stretch(tableMessage.rectTransform, 18, 5, 18, 5);
         }
@@ -269,7 +269,7 @@ namespace AllInSect
             brand.fontStyle = FontStyles.Bold;
             brand.characterSpacing = 5;
             Anchor(brand.rectTransform, new Vector2(0, .5f), new Vector2(26, 7), new Vector2(290, 40));
-            var room = Text(bar.transform, "Room", "PRIVATE POKER ROOM", 12, Gold);
+            var room = Text(bar.transform, "Room", "MANTIS LOUNGE", 12, Gold);
             room.characterSpacing = 3;
             Anchor(room.rectTransform, new Vector2(0, .5f), new Vector2(28, -22), new Vector2(300, 22));
 
@@ -299,6 +299,7 @@ namespace AllInSect
             var icon = Text(avatar.transform, "Icon", "♣", 31, Gold, TextAlignmentOptions.Center);
             Stretch(icon.rectTransform, 0, 0, 0, 0);
             opponentName = Text(panel.transform, "Name", "OPEN SEAT", 22, Cream);
+            opponentName.richText = false;
             opponentName.fontStyle = FontStyles.Bold;
             Anchor(opponentName.rectTransform, new Vector2(0, .5f), new Vector2(96, 16), new Vector2(330, 30));
             opponentStats = Text(panel.transform, "Stats", "Waiting for another player", 14, Muted);
@@ -321,6 +322,7 @@ namespace AllInSect
                 boardCards[i] = new CardView(board, new Vector2((i - 2) * 108, 0), new Vector2(94, 136));
 
             resultLabel = Text(tableRoot.transform, "Result", "", 24, PaleGold, TextAlignmentOptions.Right);
+            resultLabel.richText = false;
             resultLabel.fontStyle = FontStyles.Bold;
             resultLabel.textWrappingMode = TextWrappingModes.Normal;
             Anchor(resultLabel.rectTransform, new Vector2(1, .5f), new Vector2(-30, -30), new Vector2(350, 110));
@@ -344,6 +346,7 @@ namespace AllInSect
             you.characterSpacing = 3;
             Anchor(you.rectTransform, new Vector2(0, .5f), new Vector2(106, 34), new Vector2(220, 20));
             playerName = Text(panel.transform, "Name", "PLAYER", 24, Cream);
+            playerName.richText = false;
             playerName.fontStyle = FontStyles.Bold;
             Anchor(playerName.rectTransform, new Vector2(0, .5f), new Vector2(106, 5), new Vector2(235, 34));
             playerStats = Text(panel.transform, "Stats", "0 CHIPS     BET 0", 14, Muted);

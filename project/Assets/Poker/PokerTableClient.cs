@@ -15,6 +15,7 @@ namespace AllInSect
         private PokerStage stage;
         private PokerTableUI ui;
         private bool busy;
+        private UnityWebRequest refresh;
         private float nextRefresh;
 
         [SerializeField] private PokerRoom room;
@@ -34,12 +35,13 @@ namespace AllInSect
         {
             if (Input.GetMouseButton(1))
                 stage.Look(Input.GetAxisRaw("Mouse X") * 2.5f, Input.GetAxisRaw("Mouse Y") * 2.5f);
-            if (!busy && token != null && Time.unscaledTime >= nextRefresh)
-                Send("GET", "/table", null, body => SetTable(JsonUtility.FromJson<TableState>(body)));
+            if (!busy && refresh == null && token != null && Time.unscaledTime >= nextRefresh)
+                StartCoroutine(Request("GET", "/table", null, body => SetTable(JsonUtility.FromJson<TableState>(body))));
         }
 
         private void Join(string serverAddress, string playerName)
         {
+            if (busy || token != null) return;
             address = serverAddress;
             nickname = playerName;
             message = null;
@@ -76,14 +78,20 @@ namespace AllInSect
             stage.ShowCards(Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>());
         }
 
-        private void Act(string kind, int amount = 0) => Send("POST", "/action",
-            JsonUtility.ToJson(new MoveRequest { kind = kind, amount = amount, version = table.version }),
-            body => SetTable(JsonUtility.FromJson<TableState>(body)));
+        private void Act(string kind, int amount = 0)
+        {
+            if (table == null) return;
+            Send("POST", "/action", JsonUtility.ToJson(new MoveRequest { kind = kind, amount = amount, version = table.version }),
+                body => SetTable(JsonUtility.FromJson<TableState>(body)));
+        }
 
         private void Send(string method, string route, string body, Action<string> success)
         {
             if (busy) return;
             busy = true;
+            var previousRefresh = refresh;
+            refresh = null;
+            previousRefresh?.Abort();
             ui.Render(table, true, message);
             StartCoroutine(Request(method, route, body, success));
         }
@@ -91,6 +99,8 @@ namespace AllInSect
         private IEnumerator Request(string method, string route, string body, Action<string> success)
         {
             using var request = new UnityWebRequest(server + route, method);
+            bool isRefresh = method == "GET";
+            if (isRefresh) refresh = request;
             request.downloadHandler = new DownloadHandlerBuffer();
             request.timeout = 5;
             if (body != null)
@@ -100,7 +110,12 @@ namespace AllInSect
             }
             if (token != null) request.SetRequestHeader("Authorization", "Bearer " + token);
             yield return request.SendWebRequest();
-            busy = false;
+            if (isRefresh)
+            {
+                if (refresh != request) yield break;
+                refresh = null;
+            }
+            else busy = false;
             nextRefresh = Time.unscaledTime + .65f;
 
             if (request.result == UnityWebRequest.Result.Success)
