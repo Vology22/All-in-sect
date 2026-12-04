@@ -10,9 +10,10 @@ namespace AllInSect
     {
         private string address = "http://127.0.0.1:5077";
         private string nickname = "Player";
-        private string token, server, message, raiseTo = "20";
+        private string token, server, message;
         private TableState table;
         private PokerStage stage;
+        private PokerTableUI ui;
         private bool busy;
         private float nextRefresh;
 
@@ -22,6 +23,11 @@ namespace AllInSect
         {
             stage = new PokerStage(transform, room);
             nickname = "Player " + UnityEngine.Random.Range(100, 1000);
+            ui = gameObject.AddComponent<PokerTableUI>();
+            ui.Initialize(address, nickname);
+            ui.JoinRequested += Join;
+            ui.LeaveRequested += () => Send("POST", "/leave", null, _ => ClearSeat());
+            ui.ActionRequested += Act;
         }
 
         private void Update()
@@ -32,117 +38,32 @@ namespace AllInSect
                 Send("GET", "/table", null, body => SetTable(JsonUtility.FromJson<TableState>(body)));
         }
 
-        private void OnGUI()
+        private void Join(string serverAddress, string playerName)
         {
-            const float panelWidth = 390;
-            float scale = Mathf.Min(1, Screen.width / 560f, Screen.height / 460f);
-            GUI.matrix = Matrix4x4.TRS(Vector3.zero, Quaternion.identity, new Vector3(scale, scale, 1));
-            GUI.Box(new Rect(10, 10, panelWidth, 346), GUIContent.none);
-            GUILayout.BeginArea(new Rect(22, 18, panelWidth - 24, 330));
-            GUILayout.Label("ALL-IN-SECT  /  TEXAS HOLD'EM");
-            GUILayout.Space(8);
-            if (table == null) DrawJoin();
-            else DrawTable();
-            if (!string.IsNullOrEmpty(message)) GUILayout.Label(message);
-            GUILayout.EndArea();
-        }
-
-        private void DrawJoin()
-        {
-            GUI.enabled = !busy;
-            GUILayout.Label("Server address");
-            address = GUILayout.TextField(address, 256);
-            GUILayout.Label("Nickname");
-            nickname = GUILayout.TextField(nickname, 24);
-            if (GUILayout.Button("Sit at the table"))
+            address = serverAddress;
+            nickname = playerName;
+            message = null;
+            if (Uri.TryCreate(address.Trim(), UriKind.Absolute, out var uri) &&
+                (uri.Scheme == "http" || uri.Scheme == "https"))
             {
-                if (Uri.TryCreate(address.Trim(), UriKind.Absolute, out var uri) &&
-                    (uri.Scheme == "http" || uri.Scheme == "https"))
+                server = uri.AbsoluteUri.TrimEnd('/');
+                Send("POST", "/join", JsonUtility.ToJson(new JoinRequest { name = nickname }), body =>
                 {
-                    server = uri.AbsoluteUri.TrimEnd('/');
-                    Send("POST", "/join", JsonUtility.ToJson(new JoinRequest { name = nickname }), body =>
-                    {
-                        var reply = JsonUtility.FromJson<JoinReply>(body);
-                        token = reply.token;
-                        SetTable(reply.table);
-                    });
-                }
-                else message = "Enter an HTTP or HTTPS server address.";
+                    var reply = JsonUtility.FromJson<JoinReply>(body);
+                    token = reply.token;
+                    SetTable(reply.table);
+                });
             }
-            GUILayout.Label("One table, two players. Blinds: 5 / 10.");
-            GUILayout.Label("Hold right mouse button to look around.");
-            GUI.enabled = true;
-        }
-
-        private void DrawTable()
-        {
-            GUILayout.Label($"Hand {table.hand}  /  {table.street}  /  Pot: {table.pot}");
-            GUILayout.Label($"{table.name}{(table.button ? " [D]" : "")} — {table.stack} chips  ·  bet {table.bet}");
-            bool hasOpponent = !string.IsNullOrEmpty(table.opponentName);
-            GUILayout.Label(hasOpponent
-                ? $"{table.opponentName}{(!table.button ? " [D]" : "")} — {table.opponentStack} chips  ·  bet {table.opponentBet}"
-                : "Waiting for a second player…");
-            DrawCards("Board", table.board, 5);
-            DrawCards("Your hand", table.cards, 2);
-            DrawCards("Opponent", table.opponentCards, table.cards.Length == 2 ? 2 : 0);
-            if (!string.IsNullOrEmpty(table.result)) GUILayout.Label(table.result);
-            else if (table.secondsLeft > 0)
-                GUILayout.Label($"{(table.myTurn ? "Your turn" : "Opponent's turn")} — {table.secondsLeft}s");
-
-            GUI.enabled = !busy;
-            if (table.canNext && GUILayout.Button("Next hand")) Act("next");
-            if (table.myTurn)
+            else
             {
-                GUILayout.BeginHorizontal();
-                if (GUILayout.Button("Fold")) Act("fold");
-                if (table.toCall == 0)
-                {
-                    if (GUILayout.Button("Check")) Act("check");
-                }
-                else if (GUILayout.Button($"Call {table.toCall}")) Act("call");
-                if (table.canRaise && GUILayout.Button("All-in")) Act("all-in");
-                GUILayout.EndHorizontal();
-                if (table.canRaise)
-                {
-                    GUILayout.BeginHorizontal();
-                    GUILayout.Label($"Raise to ({table.minRaiseTo}–{table.maxRaiseTo})");
-                    raiseTo = GUILayout.TextField(raiseTo, 8, GUILayout.Width(65));
-                    if (GUILayout.Button("Raise"))
-                    {
-                        if (int.TryParse(raiseTo, out int amount)) Act("raise", amount);
-                        else message = "Enter a whole number of chips.";
-                    }
-                    GUILayout.EndHorizontal();
-                }
+                message = "Enter an HTTP or HTTPS server address.";
+                ui.Render(null, false, message);
             }
-            if (GUILayout.Button("Leave table")) Send("POST", "/leave", null, _ => ClearSeat());
-            GUI.enabled = true;
-        }
-
-        private static void DrawCards(string label, string[] cards, int slots)
-        {
-            GUILayout.BeginHorizontal();
-            GUILayout.Label(label, GUILayout.Width(76));
-            for (int i = 0; i < slots; i++)
-            {
-                string card = i < cards.Length ? cards[i] : "";
-                Color previous = GUI.contentColor;
-                if (card.Length == 2)
-                {
-                    GUI.contentColor = card[1] == 'h' || card[1] == 'd' ? new Color(1f, .55f, .55f) : Color.white;
-                    card = (card[0] == 'T' ? "10" : card[0].ToString()) + char.ToUpperInvariant(card[1]);
-                }
-                GUILayout.Box(string.IsNullOrEmpty(card) ? "–" : card, GUILayout.Width(47), GUILayout.Height(22));
-                GUI.contentColor = previous;
-            }
-            GUILayout.EndHorizontal();
         }
 
         private void SetTable(TableState state)
         {
             if (table == null || state.seat != table.seat) stage.UseSeat(state.seat);
-            if (state.canRaise && (table == null || state.version != table.version))
-                raiseTo = state.minRaiseTo.ToString();
             table = state;
             stage.ShowCards(state.board, state.cards, state.opponentCards);
         }
@@ -163,6 +84,7 @@ namespace AllInSect
         {
             if (busy) return;
             busy = true;
+            ui.Render(table, true, message);
             StartCoroutine(Request(method, route, body, success));
         }
 
@@ -204,6 +126,7 @@ namespace AllInSect
             {
                 message = token == null ? "Could not connect to the server." : "Server unavailable. Retrying…";
             }
+            ui.Render(table, busy, message);
         }
 
         [Serializable] private sealed class JoinRequest { public string name; }
@@ -212,7 +135,7 @@ namespace AllInSect
         [Serializable] private sealed class ErrorReply { public string error; }
 
         [Serializable]
-        private sealed class TableState
+        internal sealed class TableState
         {
             public long version;
             public int seat, hand, pot, stack, bet, opponentStack, opponentBet, toCall, minRaiseTo, maxRaiseTo, secondsLeft;
