@@ -122,7 +122,7 @@ namespace AllInSect.VoiceChat
                 {
                     await VivoxService.Instance.JoinGroupChannelAsync(
                         channelName,
-                        ChatCapability.Audio);
+                        ChatCapability.AudioOnly);
                 }
                 catch
                 {
