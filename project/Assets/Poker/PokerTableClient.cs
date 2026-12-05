@@ -3,6 +3,7 @@ using System.Collections;
 using System.Text;
 using UnityEngine;
 using UnityEngine.Networking;
+using UnityEngine.SceneManagement;
 
 namespace AllInSect
 {
@@ -24,11 +25,19 @@ namespace AllInSect
         {
             stage = new PokerStage(transform, room);
             nickname = "Player " + UnityEngine.Random.Range(100, 1000);
+            address = GameSession.Address;
+            if (!string.IsNullOrWhiteSpace(GameSession.Nickname)) nickname = GameSession.Nickname;
             ui = gameObject.AddComponent<PokerTableUI>();
             ui.Initialize(address, nickname);
             ui.JoinRequested += Join;
-            ui.LeaveRequested += () => Send("POST", "/leave", null, _ => ClearSeat());
+            ui.LeaveRequested += () => Send("POST", "/leave", null, _ =>
+            {
+                ClearSeat();
+                SceneManager.LoadScene(GameSession.MenuScene);
+            });
+            ui.MenuRequested += () => SceneManager.LoadScene(GameSession.MenuScene);
             ui.ActionRequested += Act;
+            if (GameSession.ConsumeAutoJoin()) Join(address, nickname);
         }
 
         private void Update()

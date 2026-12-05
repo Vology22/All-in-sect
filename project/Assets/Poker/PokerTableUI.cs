@@ -12,6 +12,7 @@ namespace AllInSect
     {
         public event Action<string, string> JoinRequested;
         public event Action LeaveRequested;
+        public event Action MenuRequested;
         public event Action<string, int> ActionRequested;
 
         private RectTransform canvasRoot;
@@ -21,6 +22,7 @@ namespace AllInSect
         private TMP_InputField nicknameInput;
         private TextMeshProUGUI joinMessage;
         private Button joinButton;
+        private Button menuButton;
         private Button leaveButton;
 
         private TextMeshProUGUI handLabel;
@@ -79,6 +81,7 @@ namespace AllInSect
                 tableRoot.SetActive(false);
                 joinMessage.text = message ?? "";
                 joinButton.interactable = !busy;
+                menuButton.interactable = !busy;
                 joinButton.GetComponentInChildren<TextMeshProUGUI>().text = busy ? "CONNECTING..." : "TAKE A SEAT";
                 serverInput.interactable = !busy;
                 nicknameInput.interactable = !busy;
@@ -215,6 +218,9 @@ namespace AllInSect
 
             joinButton = Button(panel.transform, "Join", "TAKE A SEAT", new Vector2(0, -108), new Vector2(510, 62),
                 Gold, Ink, () => JoinRequested?.Invoke(serverInput.text, nicknameInput.text), true);
+            menuButton = Button(joinRoot.transform, "Main Menu", "MAIN MENU", Vector2.zero, new Vector2(190, 46),
+                new Color32(40, 50, 44, 255), Cream, () => MenuRequested?.Invoke());
+            Anchor(menuButton.GetComponent<RectTransform>(), new Vector2(0, 1), new Vector2(30, -30), new Vector2(190, 46));
             joinMessage = Text(panel.transform, "Join Message", "", 16, new Color32(232, 126, 110, 255), TextAlignmentOptions.Center);
             joinMessage.textWrappingMode = TextWrappingModes.Normal;
             Center(joinMessage.rectTransform, new Vector2(0, -164), new Vector2(500, 42));
