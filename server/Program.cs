@@ -39,6 +39,9 @@ builder.Services.AddRateLimiter(options =>
     options.AddPolicy("auth", context => RateLimitPartition.GetFixedWindowLimiter(
         context.Connection.RemoteIpAddress?.ToString() ?? "",
         _ => new FixedWindowRateLimiterOptions { PermitLimit = 12, Window = TimeSpan.FromMinutes(1) }));
+    options.AddPolicy("admin", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.Connection.RemoteIpAddress?.ToString() ?? "",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromMinutes(1) }));
 });
 
 var app = builder.Build();
@@ -97,6 +100,38 @@ else
         chips = store.CreditWeekly(player.Id),
         profile = store.Profile(player)
     }));
+
+    var adminKey = new AdminKey(builder.Configuration["ALLINSECT_ADMIN_KEY_HASH"]);
+    if (adminKey.Enabled)
+    {
+        var admin = app.MapGroup("/admin").RequireRateLimiting("admin");
+        admin.MapGet("", (HttpContext context) => AdminResult(context, actor => new
+        {
+            username = actor.Username,
+            players = store.OnlinePlayers(rooms.OnlinePlayerIds())
+        }));
+        admin.MapPost("", (HttpContext context, AdminInput input) => AdminResult(context, actor =>
+        {
+            if (input.RequestId == Guid.Empty || string.IsNullOrEmpty(input.Action))
+                throw new TableError("Supply the admin action and request ID.", 400);
+            var target = string.IsNullOrWhiteSpace(input.Username) ? actor : store.FindPlayer(input.Username);
+            var updated = rooms.ApplyAdminAction(actor, target, input.Action, input.RequestId);
+            return new
+            {
+                username = actor.Username,
+                target = updated,
+                players = store.OnlinePlayers(rooms.OnlinePlayerIds())
+            };
+        }));
+
+        IResult AdminResult(HttpContext context, Func<Player, object> operation) => Result(() =>
+        {
+            if ((!context.Request.IsHttps && (context.Connection.RemoteIpAddress is not { } address || !IPAddress.IsLoopback(address)))
+                || !adminKey.IsValid(context.Request.Headers["X-Game-Admin-Key"].ToString()))
+                throw new TableError("Admin key required.", 403);
+            return operation(Authenticate(context));
+        });
+    }
 }
 
 app.MapPost("/auth/logout", (HttpContext context) => WithPlayer(context, player =>
@@ -188,6 +223,7 @@ record Registration(string? Email, string? Username, string? Password, string? B
 record CreateRoom(string? Character);
 record Login(string? Email, string? Password);
 record BrsInput(string? Token);
+record AdminInput(string? Action, string? Username, Guid RequestId);
 record Join(string? RoomId, string? Character);
 record TableControls(bool Hide, bool Looking, float Yaw, float Pitch, int? PingMs);
 record ChatInput(string? Text);

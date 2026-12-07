@@ -7,9 +7,9 @@ using Microsoft.Data.Sqlite;
 sealed record Player(long Id, string Username);
 sealed record PlayerProfile(string Username, int Balance, int? WeeklyChips, double? Score,
     int? SemesterId, int? ExamCount, bool BrsImported, bool AwardedThisWeek, string NextWeek,
-    long ServerUnixTime, long NextWeekUnixTime);
+    long ServerUnixTime, long NextWeekUnixTime, bool BrsAccessOverride);
 
-sealed class PlayerStore : IDisposable
+sealed partial class PlayerStore : IDisposable
 {
     private const int PracticeStack = 500;
     private static readonly TimeSpan MoscowOffset = TimeSpan.FromHours(3);
@@ -65,11 +65,21 @@ sealed class PlayerStore : IDisposable
                 chips INTEGER NOT NULL,
                 PRIMARY KEY (player_id, week)
             );
+            CREATE TABLE IF NOT EXISTS brs_access_overrides (
+                player_id INTEGER PRIMARY KEY REFERENCES players(id)
+            );
+            CREATE TABLE IF NOT EXISTS admin_actions (
+                id TEXT PRIMARY KEY,
+                actor_id INTEGER NOT NULL REFERENCES players(id),
+                target_id INTEGER NOT NULL REFERENCES players(id),
+                action TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
             """);
         command.ExecuteNonQuery();
         using var migrate = Command(db, $"""
-            UPDATE players SET weekly_chips = CAST(ROUND({BrsAward.MinimumChips} + {BrsAward.ChipsPerPercent} * brs_score) AS INTEGER)
-            WHERE brs_score IS NOT NULL AND COALESCE(weekly_chips, 0) <> ROUND({BrsAward.MinimumChips} + {BrsAward.ChipsPerPercent} * brs_score)
+            UPDATE players SET weekly_chips = {ChipsFromStoredScore}
+            WHERE brs_score IS NOT NULL AND COALESCE(weekly_chips, 0) <> {ChipsFromStoredScore}
             """);
         migrate.ExecuteNonQuery();
     }
@@ -201,7 +211,8 @@ sealed class PlayerStore : IDisposable
         using var db = Open();
         using var command = Command(db, """
             SELECT balance, weekly_chips, brs_score, semester_id, exam_count, award_period,
-                EXISTS (SELECT 1 FROM weekly_claims WHERE player_id = $id AND week = $week)
+                EXISTS (SELECT 1 FROM weekly_claims WHERE player_id = $id AND week = $week),
+                EXISTS (SELECT 1 FROM brs_access_overrides WHERE player_id = $id)
             FROM players WHERE id = $id
             """, ("$id", player.Id), ("$week", week.ToString("yyyy-MM-dd")));
         using var reader = command.ExecuteReader();
@@ -210,7 +221,7 @@ sealed class PlayerStore : IDisposable
         return new PlayerProfile(player.Username, reader.GetInt32(0), hasAward ? reader.GetInt32(1) : null,
             hasAward ? reader.GetDouble(2) : null, hasAward && !reader.IsDBNull(3) ? reader.GetInt32(3) : null,
             hasAward ? reader.GetInt32(4) : null, hasAward, reader.GetBoolean(6),
-            nextWeek.ToString("yyyy-MM-dd"), now.ToUnixTimeSeconds(), nextWeekUnixTime);
+            nextWeek.ToString("yyyy-MM-dd"), now.ToUnixTimeSeconds(), nextWeekUnixTime, reader.GetBoolean(7));
     }
 
     public int CreditWeekly(long? id = null) => CreditWeekly(id, MoscowNow());
@@ -247,7 +258,8 @@ sealed class PlayerStore : IDisposable
     {
         if (practiceDatabase is not null) return TableBalance(player.Id);
         var profile = Profile(player);
-        if (!profile.BrsImported) throw new TableError("Import BRS results before joining an online room.", 403);
+        if (!profile.BrsImported && !profile.BrsAccessOverride)
+            throw new TableError("Import BRS results before joining an online room.", 403);
         return profile.Balance;
     }
 

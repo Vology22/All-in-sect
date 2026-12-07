@@ -18,7 +18,7 @@ namespace AllInSect
         private bool creatingRoom;
 
         private bool CanUseRooms => !accountBusy && !string.IsNullOrEmpty(GameSession.SessionToken) &&
-            (GameSession.IsLan || profile is { brsImported: true, balance: > 0 });
+            (GameSession.IsLan || profile is { balance: > 0 } && (profile.brsImported || profile.brsAccessOverride));
 
         private RoomInfo SelectedRoom => Array.Find(rooms, item => item.id == selectedRoom);
 
@@ -45,7 +45,7 @@ namespace AllInSect
             bool usable = CanUseRooms;
             createRoomButton.interactable = usable;
             roomAvailability.text = !GameSession.IsLan && profile == null ? "Loading account…"
-                : !GameSession.IsLan && !profile.brsImported ? "Import BRS to create or join an online room."
+                : !GameSession.IsLan && !profile.brsImported && !profile.brsAccessOverride ? "Import BRS to create or join an online room."
                 : !GameSession.IsLan && profile.balance == 0 ? $"Out of chips · next weekly credit {profile.nextWeek}"
                 : rooms.Length == 0 ? "No open rooms. Create one to play." : "";
 

@@ -17,10 +17,34 @@ sealed class PokerRooms(PlayerStore store)
     {
         lock (gate)
         {
-            var now = Environment.TickCount64;
-            foreach (var offline in seen.Where(entry => now - entry.Value >= 60_000).Select(entry => entry.Key).ToArray())
-                seen.Remove(offline);
+            PruneSeen();
             return seen.Count;
+        }
+    }
+
+    public long[] OnlinePlayerIds()
+    {
+        lock (gate)
+        {
+            PruneSeen();
+            return seen.Keys.ToArray();
+        }
+    }
+
+    private void PruneSeen()
+    {
+        var now = Environment.TickCount64;
+        foreach (var offline in seen.Where(entry => now - entry.Value >= 60_000).Select(entry => entry.Key).ToArray())
+            seen.Remove(offline);
+    }
+
+    public AdminPlayer ApplyAdminAction(Player actor, Player target, string action, Guid requestId)
+    {
+        lock (gate)
+        {
+            if (action == "clear" && FindRoom(target.Id) is not null)
+                throw new TableError("The player must leave the table before clearing their balance.");
+            return store.ApplyAdminAction(actor, target, action, requestId);
         }
     }
 

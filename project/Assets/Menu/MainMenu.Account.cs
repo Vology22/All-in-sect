@@ -163,7 +163,8 @@ namespace AllInSect
 
         private void TickAccount()
         {
-            if (currentView == mainView || currentView == settingsView || currentView == rulesView || accountBusy || lobbyPending
+            if (currentView == mainView || currentView == settingsView || currentView == rulesView || currentView == adminView
+                || accountBusy || lobbyPending
                 || Time.unscaledTime < refreshAt || string.IsNullOrEmpty(GameSession.Address))
                 return;
             refreshAt = Time.unscaledTime + (currentView == playView || currentView == characterView ? 3f : 10f);
@@ -326,7 +327,7 @@ namespace AllInSect
                 $"{profile.username}   ·   {profile.balance:N0} CHIPS\n{(profile.semesterId == 0 ? "" : $"Semester {profile.semesterId} · ")}" +
                 (profile.brsImported
                     ? $"{profile.weeklyChips:N0} / week · " + (profile.awardedThisWeek ? $"next week {profile.nextWeek}" : "paid when below the weekly amount")
-                    : "Import BRS to join online rooms");
+                    : profile.brsAccessOverride ? "Online room access is enabled" : "Import BRS to join online rooms");
             RefreshRoomList();
             if (currentView == characterView) RefreshCharacterChoice();
         }
@@ -370,7 +371,7 @@ namespace AllInSect
         }
 
         private static IEnumerator AccountRequest(string address, string method, string route, string body, string token,
-            Action<string> success, Action<long, string> failure, Action done = null, int timeout = 20)
+            Action<string> success, Action<long, string> failure, Action done = null, int timeout = 20, string adminKey = null)
         {
             using var request = new UnityWebRequest(address + route, method) { timeout = timeout, redirectLimit = 0 };
             request.downloadHandler = new DownloadHandlerBuffer();
@@ -380,6 +381,7 @@ namespace AllInSect
                 request.SetRequestHeader("Content-Type", "application/json");
             }
             if (!string.IsNullOrEmpty(token)) request.SetRequestHeader("Authorization", "Bearer " + token);
+            if (!string.IsNullOrEmpty(adminKey)) request.SetRequestHeader("X-Game-Admin-Key", adminKey);
             yield return request.SendWebRequest();
             try
             {
@@ -413,7 +415,7 @@ namespace AllInSect
             public string username, nextWeek;
             public int balance, weeklyChips, semesterId;
             public long serverUnixTime, nextWeekUnixTime;
-            public bool brsImported, awardedThisWeek;
+            public bool brsImported, brsAccessOverride, awardedThisWeek;
         }
         [Serializable]
         private sealed class RoomInfo

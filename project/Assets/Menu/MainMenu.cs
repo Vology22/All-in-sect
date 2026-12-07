@@ -29,7 +29,7 @@ namespace AllInSect
 
         private void Start()
         {
-            pages = new[] { mainView, authView, playView, brsView, settingsView, rulesView, lanView, characterView };
+            pages = new[] { mainView, authView, playView, brsView, settingsView, rulesView, lanView, characterView, adminView };
             GameSession.ApplySettings();
             volumeSlider.SetValueWithoutNotify(GameSession.Volume);
             RefreshVolumeLabel(GameSession.Volume);
@@ -47,12 +47,16 @@ namespace AllInSect
         {
             TickAccount();
             if (currentView == mainView) TickHomeWallet();
+            if (currentView == mainView && Application.isFocused && Keyboard.current?.aKey.wasPressedThisFrame == true)
+                CountAdminPress();
             if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame && currentView != mainView)
                 OpenHome();
         }
 
         private void Show(GameObject view)
         {
+            if (currentView == adminView && view != adminView) ClearAdminAccess();
+            if (view != mainView) adminPresses = 0;
             if (view != mainView && connectionNotice != null) connectionNotice.text = "";
             EventSystem.current?.SetSelectedGameObject(null);
             foreach (var page in pages)
@@ -63,7 +67,7 @@ namespace AllInSect
 
         public void OpenHome()
         {
-            if (!accountBusy) Show(mainView);
+            if (!accountBusy && !adminBusy) Show(mainView);
         }
 
         private void ShowHomeWithNotice()
