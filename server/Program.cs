@@ -123,6 +123,7 @@ else
                 players = store.OnlinePlayers(rooms.OnlinePlayerIds())
             };
         }));
+        admin.MapPost("/practice", (HttpContext context) => AdminResult(context, rooms.CreatePractice));
 
         IResult AdminResult(HttpContext context, Func<Player, object> operation) => Result(() =>
         {

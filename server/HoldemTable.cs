@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 
-sealed partial class HoldemTable(PlayerStore store)
+sealed partial class HoldemTable(PlayerStore store, bool practice = false)
 {
     public static readonly string[] Characters = LoadCharacters();
     private const int BigBlind = 10;
@@ -12,8 +12,12 @@ sealed partial class HoldemTable(PlayerStore store)
     private readonly Seat?[] seats = new Seat?[Characters.Length];
     private readonly List<int> board = [];
     private readonly int[] deck = new int[52];
+    private readonly Queue<TableSound> sounds = new();
+    private readonly Dictionary<long, int>? practiceBalances = practice ? new() : null;
     private int dealer = -1, actor = -1, nextCard, hand, price, minRaise, settledPot;
     private long version, deadline, dealAt, revealAt;
+    private long soundId;
+    private long botTurnAt;
     private string street = "Waiting", result = "";
     private bool revealing;
 
@@ -49,7 +53,7 @@ sealed partial class HoldemTable(PlayerStore store)
             UpdateTable();
             var existing = Players.FirstOrDefault(seat => seat.Player.Id == player.Id);
             if (existing is { Departed: true }) throw new TableError("Your previous hand is still settling.");
-            int balance = store.JoiningBalance(player);
+            int balance = practiceBalances is null ? store.JoiningBalance(player) : PracticeBalance(player.Id);
             if (existing is not null) return Snapshot(FindSeat(player.Id));
             if (!Characters.Contains(character, StringComparer.Ordinal))
                 throw new TableError("Choose a character before taking a seat.", 400);
@@ -60,6 +64,7 @@ sealed partial class HoldemTable(PlayerStore store)
             if (balance == 0) throw new TableError("You are out of chips for this week.");
             var seat = new Seat(index, player, character!, balance);
             seats[index] = seat;
+            RecordSound("player-joined");
             version++;
             ScheduleWaiting();
             return Snapshot(seat);
@@ -115,34 +120,42 @@ sealed partial class HoldemTable(PlayerStore store)
             if (move.Version != version) throw new TableError("The table changed. Try again.");
             if (actor != seat.Index) throw new TableError("It is not your turn.");
 
-            int call = ToCall(seat);
-            switch (move.Kind)
-            {
-                case "fold":
-                    seat.Folded = true;
-                    break;
-                case "check" when call == 0:
-                    break;
-                case "call" when call > 0:
-                    Bet(seat, call);
-                    break;
-                case "all-in" when seat.Available <= price && call > 0:
-                    Bet(seat, call);
-                    break;
-                case "raise":
-                case "all-in":
-                    Raise(seat, move.Kind == "all-in" ? seat.Available : move.Amount);
-                    break;
-                default:
-                    throw new TableError("Action unavailable.", 400);
-            }
-
-            seat.Pending = false;
-            seat.LastActedAt = price;
-            Advance(seat.Index, false);
-            version++;
+            ApplyMove(seat, move.Kind, move.Amount);
             return Snapshot(seat);
         }
+    }
+
+    private void ApplyMove(Seat seat, string? kind, int amount)
+    {
+        int call = ToCall(seat);
+        switch (kind)
+        {
+            case "fold":
+                seat.Folded = true;
+                RecordSound("fold");
+                break;
+            case "check" when call == 0:
+                RecordSound("check");
+                break;
+            case "call" when call > 0:
+                Bet(seat, call);
+                break;
+            case "all-in" when seat.Available <= price && call > 0:
+                Bet(seat, call);
+                break;
+            case "raise":
+            case "all-in":
+                Raise(seat, kind == "all-in" ? seat.Available : amount);
+                RecordSound("raise");
+                break;
+            default:
+                throw new TableError("Action unavailable.", 400);
+        }
+
+        seat.Pending = false;
+        seat.LastActedAt = price;
+        Advance(seat.Index, false);
+        version++;
     }
 
     private void Raise(Seat seat, int target)
@@ -168,13 +181,16 @@ sealed partial class HoldemTable(PlayerStore store)
     private void UpdateTable()
     {
         long now = Environment.TickCount64;
-        foreach (var seat in Players.Where(seat => !seat.Departed && now - seat.LastSeen >= 90_000).ToArray())
+        foreach (var seat in Players.Where(seat => !seat.IsBot && !seat.Departed && now - seat.LastSeen >= 90_000).ToArray())
             RemoveSeat(seat);
 
-        if (actor >= 0 && now >= deadline)
+        if (actor >= 0 && seats[actor] is { IsBot: true } bot && now >= botTurnAt)
+            PlayBotTurn(bot);
+        else if (actor >= 0 && now >= deadline)
         {
             var seat = seats[actor]!;
             seat.Folded = true;
+            RecordSound("fold");
             seat.Pending = false;
             Advance(actor, false);
             version++;
@@ -216,6 +232,7 @@ sealed partial class HoldemTable(PlayerStore store)
 
     private void RemoveSeat(Seat seat)
     {
+        RecordSound("player-left");
         if (!HandRunning || !seat.InHand)
             seats[seat.Index] = null;
         else
@@ -231,7 +248,8 @@ sealed partial class HoldemTable(PlayerStore store)
     private bool StartHand()
     {
         var ready = Players.Where(seat => !seat.Departed).ToArray();
-        foreach (var seat in ready) seat.Stack = store.TableBalance(seat.Player.Id);
+        foreach (var seat in ready)
+            seat.Stack = practiceBalances is null ? store.TableBalance(seat.Player.Id) : PracticeBalance(seat.Player.Id);
         if (ready.Count(seat => seat.Stack > 0) < 2) return false;
 
         for (int i = 0; i < deck.Length; i++) deck[i] = i;
@@ -337,8 +355,10 @@ sealed partial class HoldemTable(PlayerStore store)
                 awards[winners[i].Index] += amount / winners.Length + (i < amount % winners.Length ? 1 : 0);
         }
 
-        var settled = store.Settle(players.Select(seat =>
-            (seat.Player.Id, awards[seat.Index] + refunds[seat.Index] - seat.Committed)));
+        var changes = players.Select(seat =>
+            (Id: seat.Player.Id, Delta: awards[seat.Index] + refunds[seat.Index] - seat.Committed));
+        var settled = practiceBalances is null ? store.Settle(changes) : SettlePractice(changes);
+        RecordSound("hand-end");
         settledPot = awards.Sum();
         foreach (var seat in players)
         {
@@ -411,7 +431,9 @@ sealed partial class HoldemTable(PlayerStore store)
     private void StartTurn(int index)
     {
         actor = index;
-        deadline = Environment.TickCount64 + TurnMs;
+        var now = Environment.TickCount64;
+        deadline = now + TurnMs;
+        if (seats[index]?.IsBot == true) botTurnAt = now + Random.Shared.Next(650, 1400);
     }
 
     private int Draw() => deck[nextCard++];
@@ -438,7 +460,7 @@ sealed partial class HoldemTable(PlayerStore store)
         long now = Environment.TickCount64;
         return new
         {
-            version, hand, street, result, myTurn, canRaise, seat = seat.Index, actor, dealer,
+            version, hand, street, result, practice = practiceBalances is not null, myTurn, canRaise, seat = seat.Index, actor, dealer,
             toCall = myTurn ? ToCall(seat) : 0,
             minRaiseTo = canRaise ? MinimumRaise(seat) : 0,
             maxRaiseTo = canRaise ? seat.Available : 0,
@@ -448,6 +470,7 @@ sealed partial class HoldemTable(PlayerStore store)
             name = seat.Name, stack = seat.Stack, bet = seat.StreetBet,
             cards = seat.InHand && !seat.Folded ? seat.Cards.Select(CardName).ToArray() : [],
             board = board.Select(CardName).ToArray(),
+            sounds = sounds.ToArray(),
             players = Players.Where(player => !player.Departed).Select(player => new
             {
                 index = player.Index, player.Character, name = player.Name, player.Stack, bet = player.StreetBet,
@@ -461,6 +484,14 @@ sealed partial class HoldemTable(PlayerStore store)
             }).ToArray()
         };
     }
+
+    private void RecordSound(string kind)
+    {
+        sounds.Enqueue(new TableSound(++soundId, kind));
+        if (sounds.Count > 16) sounds.Dequeue();
+    }
+
+    private sealed record TableSound(long Id, string Kind);
 
     private static int Seconds(long time) => (int)Math.Max(0, (time + 999) / 1000);
 
@@ -481,6 +512,7 @@ sealed partial class HoldemTable(PlayerStore store)
         public readonly Player Player = player;
         public readonly string Character = character;
         public string Name => Player.Username;
+        public bool IsBot => Player.Id < 0;
         public int Stack = balance, StreetBet, Committed, LastActedAt = -1, Won;
         public int Available => Stack + StreetBet;
         public string Combination = "";

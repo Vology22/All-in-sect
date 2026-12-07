@@ -51,6 +51,29 @@ namespace AllInSect
         public void AllowAdminBrsAccess() => ChangeAdminPlayer("allow");
         public void RecalculateAdminBrs() => ChangeAdminPlayer("recalculate");
 
+        public void PlayAgainstBot()
+        {
+            string token = GameSession.OnlineSessionToken;
+            if (adminBusy || string.IsNullOrEmpty(adminKey) || string.IsNullOrEmpty(token)) return;
+            adminBusy = true;
+            ResetClearConfirmation();
+            adminStatus.text = "Starting practice…";
+            StartCoroutine(AccountRequest(GameSession.OnlineAddress, "POST", "/admin/practice", null, token,
+                body =>
+                {
+                    var room = JsonUtility.FromJson<RoomInfo>(body);
+                    if (string.IsNullOrEmpty(room?.id) || string.IsNullOrEmpty(room.yourCharacter))
+                    {
+                        adminStatus.text = "The practice table did not return a seat.";
+                        return;
+                    }
+                    GameSession.SelectLan(false);
+                    GameSession.SetOnlineRoute(GameSession.OnlineAddress);
+                    EnterTable(room.id, room.yourCharacter);
+                }, (status, error) => AdminRequestFailed(token, status, error),
+                () => adminBusy = false, timeout: 8, adminKey: adminKey));
+        }
+
         public void ClearAdminBalance()
         {
             if (adminBusy || string.IsNullOrEmpty(adminKey)) return;
@@ -106,15 +129,20 @@ namespace AllInSect
                 {
                     if (!readOnly)
                         retryAdminChange = CanReconnect(status) ? change : null;
-                    if (status == 401 && token == GameSession.OnlineSessionToken) GameSession.ClearOnlineAccount();
-                    if (status == 401 || status == 403)
-                    {
-                        adminKey = null;
-                        ShowAdminState();
-                    }
-                    adminStatus.text = !readOnly && CanReconnect(status)
-                        ? "Connection lost. Retry the same action to confirm it." : error;
+                    AdminRequestFailed(token, status, !readOnly && CanReconnect(status)
+                        ? "Connection lost. Retry the same action to confirm it." : error);
                 }, () => adminBusy = false, timeout: 8, adminKey: key));
+        }
+
+        private void AdminRequestFailed(string token, long status, string message)
+        {
+            if (status == 401 && token == GameSession.OnlineSessionToken) GameSession.ClearOnlineAccount();
+            if (status == 401 || status == 403)
+            {
+                adminKey = null;
+                ShowAdminState();
+            }
+            adminStatus.text = message;
         }
 
         private static string DescribeAdminPlayer(AdminPlayer player)

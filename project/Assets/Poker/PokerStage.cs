@@ -352,7 +352,7 @@ namespace AllInSect
             private Vector3 origin, position;
             private Quaternion originRotation, rotation;
             private float started, duration;
-            private bool discarding;
+            private bool discarding, dealSoundPending;
             private Texture2D face;
 
             public Card(Transform parent, Material material, float width = .0635f)
@@ -386,6 +386,7 @@ namespace AllInSect
             public void Rest(Vector3 target, Quaternion facing)
             {
                 discarding = false;
+                dealSoundPending = false;
                 duration = 0;
                 Target(target, facing);
                 node.SetPositionAndRotation(target, facing);
@@ -403,6 +404,7 @@ namespace AllInSect
             public void Deal(Vector3 from, Quaternion facing, float now, float delay)
             {
                 discarding = false;
+                dealSoundPending = true;
                 origin = from;
                 originRotation = facing;
                 started = now + delay;
@@ -421,6 +423,7 @@ namespace AllInSect
                 started = now;
                 duration = .32f;
                 discarding = true;
+                dealSoundPending = false;
             }
 
             public void SetVisible(bool visible) => renderer.enabled = visible || duration > 0;
@@ -430,6 +433,7 @@ namespace AllInSect
                 node.gameObject.SetActive(false);
                 duration = 0;
                 discarding = false;
+                dealSoundPending = false;
             }
 
             public void Tick(float now, float dt)
@@ -437,6 +441,11 @@ namespace AllInSect
                 if (!node.gameObject.activeSelf) return;
                 if (duration > 0)
                 {
+                    if (dealSoundPending && now >= started)
+                    {
+                        dealSoundPending = false;
+                        GameAudio.Play(GameAudio.Cue.Deal);
+                    }
                     float t = Mathf.Clamp01((now - started) / duration);
                     float ease = t * t * (3 - 2 * t);
                     node.SetPositionAndRotation(Vector3.Lerp(origin, position, ease) + Vector3.up * (Mathf.Sin(t * Mathf.PI) * .12f),

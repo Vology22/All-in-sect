@@ -23,6 +23,7 @@ namespace AllInSect
         private bool connected, readingChat, sendingChat, readingVoice, sendingVoice, chatSynced;
         private bool voiceOn = true, voiceReady, talkingKey, micFailed, skipBacklog, capturedAudio;
         private long chatCursor, voiceCursor;
+        private string localName;
         private float nextChat, nextVoice, nextVoiceSend, nextSpeakerCleanup, micStarted, voiceErrorUntil;
         private string activeSpeaker;
         private float speakingUntil;
@@ -39,8 +40,9 @@ namespace AllInSect
             ui.VoiceToggleRequested += ToggleVoice;
         }
 
-        internal void Connect()
+        internal void Connect(string playerName)
         {
+            localName = playerName;
             connected = true;
             skipBacklog = true;
         }
@@ -150,12 +152,15 @@ namespace AllInSect
 
             var reply = JsonUtility.FromJson<ChatReply>(request.downloadHandler.text);
             if (reply?.messages == null) yield break;
+            bool incoming = false;
             foreach (var entry in reply.messages)
             {
                 if (entry.id <= chatCursor) continue;
                 chatCursor = entry.id;
                 ui.AddChatMessage(entry.name, entry.text, chatSynced);
+                incoming |= chatSynced && !string.Equals(entry.name, localName, StringComparison.OrdinalIgnoreCase);
             }
+            if (incoming) GameAudio.Play(GameAudio.Cue.Chat);
             chatSynced = true;
         }
 

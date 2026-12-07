@@ -55,10 +55,33 @@ sealed class PokerRooms(PlayerStore store)
             var summaries = new List<RoomSummary>();
             foreach (var room in rooms.Values.ToArray())
             {
-                if (RefreshRoom(room, playerId) is { } summary) summaries.Add(summary);
+                var summary = RefreshRoom(room, playerId);
+                if (!room.Practice && summary is not null) summaries.Add(summary);
             }
             return new Lobby(Online(), summaries.OrderByDescending(room => room.YourCharacter is not null)
                 .ThenBy(room => room.TakenCharacters.Length == room.Capacity).ToArray());
+        }
+    }
+
+    public RoomSummary CreatePractice(Player owner)
+    {
+        lock (gate)
+        {
+            foreach (var previous in rooms.Values.Where(room => room.Practice).ToArray())
+                RefreshRoom(previous, owner.Id);
+            if (FindRoom(owner.Id) is { } existing)
+            {
+                if (existing.Practice && RefreshRoom(existing, owner.Id) is { } summary) return summary;
+                throw new TableError("Leave your current table before starting practice.");
+            }
+
+            var id = Guid.NewGuid().ToString("N");
+            var table = new HoldemTable(store, practice: true);
+            var room = new Room(id, "Practice with House Bot", owner, table, Practice: true);
+            table.Join(owner, HoldemTable.Characters[0]);
+            table.Join(new Player(-owner.Id, "House Bot"), HoldemTable.Characters[1]);
+            rooms.Add(id, room);
+            return RefreshRoom(room, owner.Id)!;
         }
     }
 
@@ -85,7 +108,8 @@ sealed class PokerRooms(PlayerStore store)
     {
         lock (gate)
         {
-            if (roomId is null || !rooms.TryGetValue(roomId, out var room) || RefreshRoom(room, player.Id) is null)
+            if (roomId is null || !rooms.TryGetValue(roomId, out var room)
+                || room.Practice && room.Owner.Id != player.Id || RefreshRoom(room, player.Id) is null)
                 throw new TableError("This room is no longer available. Return to the lobby.", 404);
             if (rooms.Values.Any(other => other != room && other.Table.Contains(player.Id)))
                 throw new TableError("You already have a seat at another table.");
@@ -137,17 +161,17 @@ sealed class PokerRooms(PlayerStore store)
     private RoomSummary? RefreshRoom(Room room, long playerId)
     {
         var (members, taken, yours) = room.Table.Occupancy(playerId);
-        if (members.Length == 0)
+        if (members.Length == 0 || room.Practice && !members.Any(member => member.Id == room.Owner.Id))
         {
             rooms.Remove(room.Id);
             return null;
         }
         if (!members.Any(member => member.Id == room.Host.Id)) room.Host = members[0];
         return new RoomSummary(room.Id, room.Name, room.Host.Username, members.Length,
-            HoldemTable.Characters.Length, taken, yours);
+            room.Practice ? 2 : HoldemTable.Characters.Length, taken, yours);
     }
 
-    private sealed record Room(string Id, string Name, Player Owner, HoldemTable Table)
+    private sealed record Room(string Id, string Name, Player Owner, HoldemTable Table, bool Practice = false)
     {
         public Player Host { get; set; } = Owner;
     }

@@ -14,7 +14,11 @@ namespace AllInSect
 
         internal string RoomId { get; private set; }
 
-        internal void Clicked(UnityAction select) => join.onClick.AddListener(select);
+        internal void Clicked(UnityAction select)
+        {
+            join.onClick.AddListener(GameAudio.PlayMenuClick);
+            join.onClick.AddListener(select);
+        }
 
         internal void Render(string id, string name, string host, int players, int capacity, string label, bool enabled)
         {

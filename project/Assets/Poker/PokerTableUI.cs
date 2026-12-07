@@ -52,7 +52,8 @@ namespace AllInSect
 
             var acting = Array.Find(state.players, player => player.index == state.actor);
             var me = Array.Find(state.players, player => player.index == state.seat);
-            handLabel.text = state.hand > 0 ? $"HAND {state.hand:000}   /   {state.street.ToUpperInvariant()}" : "TEXAS HOLD’EM";
+            handLabel.text = (state.practice ? "PRACTICE  /  " : "") + (state.hand > 0
+                ? $"HAND {state.hand:000}   /   {state.street.ToUpperInvariant()}" : "TEXAS HOLD’EM");
             potLabel.text = $"POT   {state.pot:N0}";
             playerName.text = state.name;
             playerStats.text = $"{state.stack:N0} chips" + (me != null && !string.IsNullOrEmpty(me.combination)

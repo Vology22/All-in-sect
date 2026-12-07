@@ -20,6 +20,7 @@ namespace AllInSect
         private UnityWebRequest refresh;
         private float nextRefresh, nextControls, lastServerReply, nextPingReport;
         private int sentYaw, sentPitch, pingMs;
+        private long playedTableSound;
 
         [SerializeField] private PokerRoom room;
 
@@ -31,7 +32,11 @@ namespace AllInSect
             comms = gameObject.AddComponent<PokerTableComms>();
             comms.Initialize(ui, CreateRequest);
             ui.JoinRequested += Join;
-            ui.LeaveRequested += () => Send("POST", "/leave", null, _ => ReturnToLobby());
+            ui.LeaveRequested += () => Send("POST", "/leave", null, _ =>
+            {
+                GameAudio.Play(GameAudio.Cue.PlayerLeft);
+                ReturnToLobby();
+            });
             ui.MenuRequested += ReturnToLobby;
             ui.ActionRequested += Act;
             if (GameSession.ConsumeAutoJoin()) Join();
@@ -112,7 +117,8 @@ namespace AllInSect
                 seated = true;
                 sentLooking = sentHiding = false;
                 ReadTable(body);
-                comms.Connect();
+                GameAudio.Play(GameAudio.Cue.PlayerJoined);
+                comms.Connect(body.name);
             });
         }
 
@@ -137,8 +143,29 @@ namespace AllInSect
         private void ReadTable(TableState state)
         {
             if (table != null && state.version < table.version) return;
+            PlayTableSounds(state);
             table = state;
             stage.Show(state);
+        }
+
+        private void PlayTableSounds(TableState state)
+        {
+            if (state.sounds == null) return;
+            foreach (var sound in state.sounds)
+            {
+                if (sound.id <= playedTableSound) continue;
+                playedTableSound = sound.id;
+                if (table == null) continue;
+                switch (sound.kind)
+                {
+                    case "player-joined": GameAudio.Play(GameAudio.Cue.PlayerJoined); break;
+                    case "player-left": GameAudio.Play(GameAudio.Cue.PlayerLeft); break;
+                    case "check": GameAudio.Play(GameAudio.Cue.Check); break;
+                    case "raise": GameAudio.Play(GameAudio.Cue.Raise); break;
+                    case "fold": GameAudio.Play(GameAudio.Cue.Fold); break;
+                    case "hand-end": GameAudio.Play(GameAudio.Cue.HandEnd); break;
+                }
+            }
         }
 
         private void ClearSeat()
@@ -146,6 +173,7 @@ namespace AllInSect
             seated = false;
             comms.Disconnect();
             table = null;
+            playedTableSound = 0;
             stage.Clear();
         }
 
@@ -282,10 +310,13 @@ namespace AllInSect
             public long version;
             public int seat, actor, dealer, hand, pot, stack, bet, toCall, minRaiseTo, maxRaiseTo, secondsLeft, nextHandIn;
             public string street, result, name;
-            public bool myTurn, canRaise;
+            public bool myTurn, canRaise, practice;
             public string[] board = Array.Empty<string>(), cards = Array.Empty<string>();
             public TablePlayer[] players = Array.Empty<TablePlayer>();
+            public TableSound[] sounds = Array.Empty<TableSound>();
         }
+
+        [Serializable] internal sealed class TableSound { public long id; public string kind; }
 
         [Serializable]
         internal sealed class TablePlayer

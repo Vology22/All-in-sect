@@ -31,6 +31,8 @@ namespace AllInSect
         {
             pages = new[] { mainView, authView, playView, brsView, settingsView, rulesView, lanView, characterView, adminView };
             GameSession.ApplySettings();
+            foreach (var button in mainView.transform.parent.GetComponentsInChildren<Button>(true))
+                if (!button.TryGetComponent<RoomListRow>(out _)) button.onClick.AddListener(GameAudio.PlayMenuClick);
             volumeSlider.SetValueWithoutNotify(GameSession.Volume);
             RefreshVolumeLabel(GameSession.Volume);
             voiceVolumeSlider.SetValueWithoutNotify(GameSession.VoiceVolume);
