@@ -1,0 +1,39 @@
+{
+  "characters": [
+    {
+      "id": "ant",
+      "name": "Ant",
+      "model": "ANT_Starter"
+    },
+    {
+      "id": "fly",
+      "name": "Fly",
+      "model": "FLY_OfficeWorker"
+    },
+    {
+      "id": "ladybug",
+      "name": "Ladybug",
+      "model": "LADYBUG_Nightlife"
+    },
+    {
+      "id": "beetle",
+      "name": "Beetle",
+      "model": "BEETLE_Laborer"
+    },
+    {
+      "id": "spider",
+      "name": "Spider",
+      "model": "SPIDER_Grandpa"
+    },
+    {
+      "id": "wasp",
+      "name": "Wasp",
+      "model": "WASP_Thug"
+    },
+    {
+      "id": "mantis",
+      "name": "Mantis",
+      "model": "MANTIS_ClubOwner"
+    }
+  ]
+}

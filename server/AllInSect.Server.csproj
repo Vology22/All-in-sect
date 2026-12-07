@@ -4,4 +4,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
+    <EmbeddedResource Include="../project/Assets/Resources/PokerCharacters/Roster.json" LogicalName="AllInSect.PokerCharacters" />
+  </ItemGroup>
 </Project>

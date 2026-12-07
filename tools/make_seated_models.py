@@ -1,5 +1,6 @@
-"""Bake static seating poses from the two original GLBs into Unity resources."""
+"""Bake seated meshes and skeleton weights from the original character GLBs."""
 
+from collections import defaultdict
 import json
 import math
 from pathlib import Path
@@ -8,6 +9,18 @@ import struct
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / 'project/Assets/Resources/PokerCharacters'
+
+# Hip, knee, shoulder height, shoulder X, elbow X, wrist X, base of the neck.
+# These joints follow the geometry of each original mesh.
+JOINTS = {
+    'ANT_Starter':      (.734, .389, 1.075, .107, .385, .570, 1.089),
+    'FLY_OfficeWorker': (.734, .389, 1.075, .107, .385, .570, 1.089),
+    'LADYBUG_Nightlife':(.724, .383, 1.070, .107, .385, .570, 1.084),
+    'BEETLE_Laborer':   (.624, .329,  .965, .140, .385, .560,  .979),
+    'SPIDER_Grandpa':   (.644, .302,  .993, .153, .425, .560, 1.007),
+    'WASP_Thug':        (.734, .389, 1.085, .107, .385, .570, 1.099),
+    'MANTIS_ClubOwner': (.720, .315, 1.035, .080, .333, .615, 1.100),
+}
 
 
 def load_model(path):
@@ -37,8 +50,7 @@ def blend(a, b, t):
     return tuple(x + (y - x) * t for x, y in zip(a, b))
 
 
-def bend_leg(y, z):
-    hip, knee = 0.734, 0.389
+def bend_leg(y, z, hip=.734, knee=.389):
     angle = math.radians(79)
     cosine, sine = math.cos(angle), math.sin(angle)
     knee_y = hip + (knee - hip) * cosine
@@ -98,9 +110,76 @@ def export(name):
         lines.append('f ' + ' '.join(f'{i+1}/{i+1}' for i in indices[start:start + 3]))
     (OUTPUT / f'{name}_Seated.obj').write_text('\n'.join(lines) + '\n', encoding='ascii')
     (OUTPUT / f'{name}_Palette.png').write_bytes(texture)
+    export_rig(name, vertices, uv, indices)
+
+
+def mesh_components(vertices, indices):
+    keys = [tuple(round(c, 5) for c in vertex) for vertex in vertices]
+    neighbors = defaultdict(set)
+    for offset in range(0, len(indices), 3):
+        a, b, c = (keys[i] for i in indices[offset:offset + 3])
+        neighbors[a].update((b, c))
+        neighbors[b].update((a, c))
+        neighbors[c].update((a, b))
+    components = {}
+    pending = set(neighbors)
+    while pending:
+        component = [pending.pop()]
+        for vertex in component:
+            for other in neighbors[vertex] & pending:
+                pending.remove(other)
+                component.append(other)
+        bounds = tuple((min(column), max(column)) for column in zip(*component))
+        for vertex in component:
+            components[vertex] = bounds
+    return [components[key] for key in keys]
+
+
+def export_rig(name, vertices, uv, indices):
+    hip, knee, shoulder_y, shoulder, elbow, wrist, neck = JOINTS[name]
+    arm_tip = max(abs(x) for x, _, _ in vertices)
+    posed, weights = [], []
+    for (x, y, z), ((lo_x, hi_x), (lo_y, hi_y), _) in zip(vertices, mesh_components(vertices, indices)):
+        arm = (max(abs(lo_x), abs(hi_x)) > arm_tip - .015
+               and abs(x) > shoulder - .03
+               and (abs(y - shoulder_y) < .055 or abs(x) > .25))
+        if arm:
+            side = 2 if x > 0 else 5  # Source X is mirrored when converted to Unity.
+            ax = abs(x)
+            if ax < shoulder + .05:
+                bone, other, weight = side, 0, (ax - shoulder + .03) / .08
+            elif ax < elbow - .04:
+                bone, other, weight = side, side + 1, 1
+            elif ax < elbow + .04:
+                bone, other, weight = side, side + 1, (elbow + .04 - ax) / .08
+            elif ax < wrist - .035:
+                bone, other, weight = side + 1, side + 2, 1
+            else:
+                bone, other, weight = side + 2, side + 1, min(1, (ax - wrist + .035) / .07)
+        elif lo_y >= neck - .06:
+            bone, other, weight = 1, 0, min(1, max(0, (y - neck + .01) / .10))
+        else:
+            bone, other, weight = 0, 0, 1
+            leg = (lo_x > .01 or hi_x < -.01) and hi_y <= hip + .05 and lo_y < knee + .04
+            if leg and y <= hip:
+                y, z = bend_leg(y, z, hip, knee)
+        posed.append((-x, y, z))
+        weights.append((bone, other, weight, arm))
+
+    floor = min(y for _, y, _ in posed)
+    height = max(y for _, y, _ in posed) - floor
+    path = OUTPUT / f'{name}_Rig.bytes'
+    with path.open('wb') as out:
+        out.write(struct.pack('<4sII6f', b'PGR1', len(vertices), len(indices),
+                              height, neck - floor, shoulder_y - floor, shoulder, elbow, wrist))
+        for (x, y, z), (u, v), (bone, other, weight, arm) in zip(posed, uv, weights):
+            out.write(struct.pack('<5fBBBf', x, y - floor, z, u, 1-v, bone, other, arm, weight))
+        for a, b, c in zip(indices[::3], indices[1::3], indices[2::3]):
+            out.write(struct.pack('<3H', a, c, b))
 
 
 if __name__ == '__main__':
     OUTPUT.mkdir(parents=True, exist_ok=True)
-    for character in ('ANT_Starter', 'FLY_OfficeWorker'):
-        export(character)
+    roster = json.loads((OUTPUT / 'Roster.json').read_text(encoding='utf-8-sig'))
+    for character in roster['characters']:
+        export(character['model'])

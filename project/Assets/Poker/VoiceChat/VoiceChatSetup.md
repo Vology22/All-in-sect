@@ -1,6 +1,6 @@
-# Voice chat setup
+# Vivox prototype
 
-The voice client is a separate Unity component backed by Unity Vivox. The game server continues to own poker state; Vivox carries voice audio.
+The Unity scenes use the poker server for table voice and text chat. This document describes the earlier standalone Vivox component, which is not attached to those scenes.
 
 ## Configure Unity
 

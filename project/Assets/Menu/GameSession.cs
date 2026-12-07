@@ -1,31 +1,119 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Globalization;
 using UnityEngine;
 
 namespace AllInSect
 {
-    /// <summary>Данные, которые главное меню передаёт игровой сцене (хранятся в PlayerPrefs).</summary>
     public static class GameSession
     {
         public const string MenuScene = "MainMenu";
         public const string TableScene = "SampleScene";
-        public const string DefaultAddress = "http://127.0.0.1:5077";
+        public const string OnlineAddress = "https://web01-mmcs.sfedu.ru";
+        public const int LanPort = 7777;
 
-        private const string AddressKey = "allinsect.address";
-        private const string NicknameKey = "allinsect.nickname";
+        private const string AccountTokenKey = "allinsect.accountToken";
+        private const string AccountServerKey = "allinsect.accountServer";
         private const string VolumeKey = "allinsect.volume";
+        private const string VoiceVolumeKey = "allinsect.voiceVolume";
         private const string FullscreenKey = "allinsect.fullscreen";
+        private const string DisplayDefaultsKey = "allinsect.displayDefaultsV2";
+        private const string LanNameKey = "allinsect.lanName";
 
-        private static bool autoJoin;
+        private static bool autoJoin, returnToLobby;
+        private static string lanAddress, lanToken, onlineRoute;
 
-        public static string Address
+        public static bool IsLan { get; private set; }
+        public static string Address => (IsLan ? lanAddress : onlineRoute) ?? "";
+        public static string SessionToken => IsLan ? lanToken ?? "" :
+            PlayerPrefs.GetString(AccountServerKey) == OnlineAddress ? PlayerPrefs.GetString(AccountTokenKey, "") : "";
+        public static string LanHostIp { get; private set; }
+        public static string LanHostAddress { get; private set; }
+        public static string LanName => PlayerPrefs.GetString(LanNameKey, "");
+        public static string RoomId { get; set; }
+        public static string CharacterId { get; set; }
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetTransientState()
         {
-            get => PlayerPrefs.GetString(AddressKey, DefaultAddress);
-            set => PlayerPrefs.SetString(AddressKey, value);
+            IsLan = false;
+            autoJoin = returnToLobby = false;
+            CharacterId = null;
+            onlineRoute = null;
+            ClearLanSession();
         }
 
-        public static string Nickname
+        public static void SelectLan(bool useLan)
         {
-            get => PlayerPrefs.GetString(NicknameKey, "");
-            set => PlayerPrefs.SetString(NicknameKey, value);
+            if (IsLan != useLan) RoomId = null;
+            IsLan = useLan;
+        }
+
+        internal static void SetOnlineRoute(string address) => onlineRoute = address;
+
+        public static bool TryLanIp(string value, out string address)
+        {
+            address = "";
+            if (!IPAddress.TryParse(value?.Trim(), out var ip) || ip.AddressFamily != AddressFamily.InterNetwork)
+                return false;
+            var bytes = ip.GetAddressBytes();
+            if (!(bytes[0] == 10 || bytes[0] == 127
+                || bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31
+                || bytes[0] == 192 && bytes[1] == 168
+                || bytes[0] == 169 && bytes[1] == 254))
+                return false;
+
+            address = ip.ToString();
+            return true;
+        }
+
+        public static bool TryLanEndpoint(string value, out string address, out int port)
+        {
+            address = "";
+            port = LanPort;
+            var input = value?.Trim() ?? "";
+            int separator = input.IndexOf(':');
+            if (separator < 0) return TryLanIp(input, out address);
+            return int.TryParse(input.Substring(separator + 1), NumberStyles.None, CultureInfo.InvariantCulture, out port)
+                && port is > 0 and <= 65535 && TryLanIp(input.Substring(0, separator), out address);
+        }
+
+        public static string LanUrl(string ip, int port = LanPort) => $"http://{ip}:{port}";
+
+        public static void SaveAccount(string token)
+        {
+            PlayerPrefs.SetString(AccountServerKey, OnlineAddress);
+            PlayerPrefs.SetString(AccountTokenKey, token);
+            PlayerPrefs.Save();
+        }
+
+        public static void SaveLanSession(string address, string token, string ip, int port, string name)
+        {
+            IsLan = true;
+            lanAddress = address;
+            lanToken = token;
+            LanHostIp = ip;
+            LanHostAddress = port == LanPort ? ip : $"{ip}:{port}";
+            PlayerPrefs.SetString(LanNameKey, name);
+            PlayerPrefs.Save();
+        }
+
+        public static void ClearSession()
+        {
+            if (IsLan) ClearLanSession();
+            else
+            {
+                PlayerPrefs.DeleteKey(AccountServerKey);
+                PlayerPrefs.DeleteKey(AccountTokenKey);
+                PlayerPrefs.Save();
+                RoomId = null;
+            }
+        }
+
+        private static void ClearLanSession()
+        {
+            lanAddress = lanToken = LanHostIp = LanHostAddress = null;
+            RoomId = null;
         }
 
         public static float Volume
@@ -34,13 +122,18 @@ namespace AllInSect
             set => PlayerPrefs.SetFloat(VolumeKey, Mathf.Clamp01(value));
         }
 
+        public static float VoiceVolume
+        {
+            get => PlayerPrefs.GetFloat(VoiceVolumeKey, 1.5f);
+            set => PlayerPrefs.SetFloat(VoiceVolumeKey, Mathf.Clamp(value, 0, 2));
+        }
+
         public static bool Fullscreen
         {
             get => PlayerPrefs.GetInt(FullscreenKey, Screen.fullScreen ? 1 : 0) == 1;
             set => PlayerPrefs.SetInt(FullscreenKey, value ? 1 : 0);
         }
 
-        /// <summary>Меню нажало PLAY: игровая сцена должна сразу сесть за стол.</summary>
         public static void RequestAutoJoin() => autoJoin = true;
 
         public static bool ConsumeAutoJoin()
@@ -50,9 +143,32 @@ namespace AllInSect
             return value;
         }
 
+        public static void RequestLobby() => returnToLobby = true;
+
+        public static bool ConsumeLobby()
+        {
+            var value = returnToLobby;
+            returnToLobby = false;
+            return value;
+        }
+
         public static void ApplySettings()
         {
             AudioListener.volume = Volume;
+#if UNITY_STANDALONE_WIN && !UNITY_EDITOR
+            if (!PlayerPrefs.HasKey(DisplayDefaultsKey))
+            {
+                var display = Screen.currentResolution;
+                bool fullscreen = Fullscreen;
+                float windowScale = Mathf.Min(1, display.width / 1920f, display.height / 1080f);
+                int width = fullscreen ? display.width : Mathf.RoundToInt(1920 * windowScale);
+                int height = fullscreen ? display.height : Mathf.RoundToInt(1080 * windowScale);
+                Screen.SetResolution(width, height, fullscreen ? FullScreenMode.FullScreenWindow : FullScreenMode.Windowed);
+                PlayerPrefs.SetInt(DisplayDefaultsKey, 1);
+                PlayerPrefs.Save();
+                return;
+            }
+#endif
             Screen.fullScreen = Fullscreen;
         }
     }

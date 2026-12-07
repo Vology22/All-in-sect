@@ -9,6 +9,38 @@ static class HandRank
         return best;
     }
 
+    public static string Describe(int score)
+    {
+        const int radix = 15;
+        const int categoryFactor = radix * radix * radix * radix * radix;
+        var category = score / categoryFactor;
+        var first = RankName(score / (categoryFactor / radix) % radix);
+        var second = RankName(score / (categoryFactor / (radix * radix)) % radix);
+        return category switch
+        {
+            8 when first == "ace" => "Royal flush",
+            8 => $"{Title(first)}-high straight flush",
+            7 => $"Four {Plural(first)}",
+            6 => $"Full house · {Plural(first)} over {Plural(second)}",
+            5 => $"{Title(first)}-high flush",
+            4 => $"{Title(first)}-high straight",
+            3 => $"Three {Plural(first)}",
+            2 => $"Two pair · {Plural(first)} and {Plural(second)}",
+            1 => $"Pair of {Plural(first)}",
+            _ => $"{Title(first)} high"
+        };
+    }
+
+    private static string RankName(int rank) => rank switch
+    {
+        2 => "two", 3 => "three", 4 => "four", 5 => "five", 6 => "six",
+        7 => "seven", 8 => "eight", 9 => "nine", 10 => "ten",
+        11 => "jack", 12 => "queen", 13 => "king", _ => "ace"
+    };
+
+    private static string Title(string rank) => char.ToUpperInvariant(rank[0]) + rank[1..];
+    private static string Plural(string rank) => rank == "six" ? "sixes" : rank + "s";
+
     private static int Five(int[] cards)
     {
         var ranks = cards.Select(card => card % 13 + 2).OrderDescending().ToArray();
