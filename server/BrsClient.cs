@@ -4,13 +4,16 @@ using System.Text.Json.Serialization;
 
 sealed record BrsAward(int? SemesterId, int ExamCount, decimal Score, int WeeklyChips)
 {
+    public const int MinimumChips = 1_000;
+    public const int ChipsPerPercent = 10;
+
     public static BrsAward Calculate(int? semesterId, IEnumerable<decimal> exams)
     {
         const int examSlots = 3;
         const decimal averageScore = 50;
         var selected = exams.OrderDescending().Take(examSlots).ToArray();
         decimal score = (selected.Sum() + (examSlots - selected.Length) * averageScore) / examSlots;
-        int chips = (int)Math.Round(200 + 8 * score, MidpointRounding.AwayFromZero);
+        int chips = (int)Math.Round(MinimumChips + ChipsPerPercent * score, MidpointRounding.AwayFromZero);
         return new BrsAward(semesterId, selected.Length, score, chips);
     }
 }

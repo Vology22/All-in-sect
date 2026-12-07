@@ -14,24 +14,23 @@ namespace AllInSect
         [SerializeField] private TMP_InputField emailInput;
         [SerializeField] private TMP_InputField usernameInput;
         [SerializeField] private TMP_InputField passwordInput;
+        [SerializeField] private TMP_InputField registrationBrsInput;
         [SerializeField] private TMP_InputField brsInput;
         [SerializeField] private TMP_Text authMessage;
         [SerializeField] private TMP_Text brsMessage;
+        [SerializeField] private GameObject importBrsForm;
+        [SerializeField] private GameObject brsSignInButton;
 
         [Header("Lobby")]
         [SerializeField] private TMP_Text onlineLabel;
         [SerializeField] private TMP_Text walletLabel;
-        [SerializeField] private TMP_Text roomLabel;
         [SerializeField] private TMP_Text lobbyMessage;
-        [SerializeField] private Button claimButton;
-        [SerializeField] private Button enterRoomButton;
-        [SerializeField] private Button previousRoomButton;
-        [SerializeField] private Button nextRoomButton;
 
         private AccountProfile profile;
         private RoomInfo[] rooms = Array.Empty<RoomInfo>();
         private string selectedRoom;
         private bool accountBusy, lobbyPending, onlineConnecting;
+        private GameObject brsReturnView;
         private float refreshAt;
 
         public void Register() => SubmitAuth(true);
@@ -39,13 +38,27 @@ namespace AllInSect
 
         public void OpenBrs()
         {
+            if (accountBusy) return;
+            if (GameSession.IsLan && currentView == mainView)
+            {
+                GameSession.SelectLan(false);
+                ResetLobby();
+            }
+            brsReturnView = currentView;
+            var signedIn = !GameSession.IsLan && !string.IsNullOrEmpty(GameSession.SessionToken);
+            importBrsForm.SetActive(signedIn);
+            brsSignInButton.SetActive(!signedIn && currentView != authView);
             brsMessage.text = "";
             Show(brsView);
         }
 
         public void OpenBrsWebsite() => Application.OpenURL("https://grade.sfedu.ru/");
-        public void PreviousRoom() => SelectRoom(-1);
-        public void NextRoom() => SelectRoom(1);
+        public void CloseBrs()
+        {
+            if (accountBusy) return;
+            brsInput.text = "";
+            Show(brsReturnView ?? mainView);
+        }
 
         public void OpenPlay()
         {
@@ -62,7 +75,7 @@ namespace AllInSect
 
         private IEnumerator ConnectOnlineView()
         {
-            var status = currentView == authView ? authMessage : lobbyMessage;
+            var status = currentView == authView ? authMessage : currentView == brsView ? brsMessage : lobbyMessage;
             status.text = "Connecting…";
             yield return ResolveOnlineRoute();
             if (GameSession.IsLan) yield break;
@@ -105,8 +118,14 @@ namespace AllInSect
             {
                 email = emailInput.text.Trim(),
                 username = usernameInput.text.Trim(),
-                password = passwordInput.text
+                password = passwordInput.text,
+                brsToken = register ? registrationBrsInput.text.Trim() : null
             };
+            if (register && string.IsNullOrEmpty(input.brsToken))
+            {
+                authMessage.text = "A permanent BRS token is required to register.";
+                return;
+            }
             passwordInput.text = "";
             authMessage.text = "Connecting…";
             accountBusy = true;
@@ -132,13 +151,14 @@ namespace AllInSect
                         return;
                     }
                     GameSession.SaveAccount(auth.token);
+                    registrationBrsInput.text = "";
                     authMessage.text = "";
                     OpenSelectedLobby();
                 }, (status, message) =>
                 {
                     authMessage.text = message;
                     if (CanReconnect(status)) GameSession.SetOnlineRoute(null);
-                }, () => accountBusy = false);
+                }, () => accountBusy = false, timeout: register ? 32 : 20);
         }
 
         private void TickAccount()
@@ -146,7 +166,7 @@ namespace AllInSect
             if (currentView == mainView || currentView == settingsView || currentView == rulesView || accountBusy || lobbyPending
                 || Time.unscaledTime < refreshAt || string.IsNullOrEmpty(GameSession.Address))
                 return;
-            refreshAt = Time.unscaledTime + 10;
+            refreshAt = Time.unscaledTime + (currentView == playView || currentView == characterView ? 3f : 10f);
             lobbyPending = true;
             var token = GameSession.SessionToken;
             StartCoroutine(PollLobby(token));
@@ -292,43 +312,8 @@ namespace AllInSect
             {
                 profile = JsonUtility.FromJson<AccountProfile>(body);
                 RefreshLobbyView();
-                lobbyMessage.text = "BRS results imported.";
-                Show(playView);
-            }, brsMessage);
-        }
-
-        public void ClaimChips()
-        {
-            RunAccountAction("/chips/claim", null, body =>
-            {
-                var claim = JsonUtility.FromJson<ClaimResponse>(body);
-                profile = claim.profile;
-                RefreshLobbyView();
-                lobbyMessage.text = $"+{claim.chips} chips";
-            }, lobbyMessage);
-        }
-
-        public void CreateRoom()
-        {
-            RunAccountAction("/rooms", null, body =>
-            {
-                var room = JsonUtility.FromJson<RoomInfo>(body);
-                if (Array.FindIndex(rooms, item => item.id == room.id) < 0)
-                {
-                    Array.Resize(ref rooms, rooms.Length + 1);
-                    rooms[^1] = room;
-                }
-                selectedRoom = room.id;
-                RefreshLobbyView();
-            }, lobbyMessage);
-        }
-
-        private void SelectRoom(int direction)
-        {
-            int index = Array.FindIndex(rooms, room => room.id == selectedRoom);
-            int next = index + direction;
-            if (next >= 0 && next < rooms.Length) selectedRoom = rooms[next].id;
-            RefreshLobbyView();
+                brsMessage.text = $"BRS imported · {profile.balance:N0} chips in your wallet";
+            }, brsMessage, timeout: 28);
         }
 
         private void RefreshLobbyView()
@@ -337,47 +322,49 @@ namespace AllInSect
             walletLabel.text = profile == null ? (GameSession.IsLan ? "Loading player…" : "Loading account…") :
                 GameSession.IsLan ? $"{profile.username}   ·   {profile.balance:N0} CHIPS\nLocal practice chips" :
                 $"{profile.username}   ·   {profile.balance:N0} CHIPS\n{(profile.semesterId == 0 ? "" : $"Semester {profile.semesterId} · ")}" +
-                (profile.weeklyChips > 0
-                    ? $"{profile.weeklyChips:N0} per week" + (profile.canClaim ? "" : $" · next claim {profile.nextWeek}")
-                    : "Import BRS results to unlock weekly chips");
-            claimButton.interactable = profile != null && profile.canClaim && !accountBusy;
-            int index = Array.FindIndex(rooms, room => room.id == selectedRoom);
-            if (index < 0 && rooms.Length > 0)
-            {
-                index = 0;
-                selectedRoom = rooms[0].id;
-            }
-            roomLabel.text = index < 0 ? "No tables open" :
-                $"{rooms[index].name}   ·   {rooms[index].players}/{rooms[index].capacity}   ({index + 1}/{rooms.Length})";
-            previousRoomButton.interactable = index > 0;
-            nextRoomButton.interactable = index >= 0 && index < rooms.Length - 1;
-            enterRoomButton.interactable = !accountBusy && index >= 0 && profile != null
-                && (profile.balance > 0 || !string.IsNullOrEmpty(rooms[index].yourCharacter))
-                && (rooms[index].players < rooms[index].capacity || !string.IsNullOrEmpty(rooms[index].yourCharacter));
+                (profile.brsImported
+                    ? $"{profile.weeklyChips:N0} / week · " + (profile.awardedThisWeek ? $"next week {profile.nextWeek}" : "paid when below the weekly amount")
+                    : "Import BRS to join online rooms");
+            RefreshRoomList();
             if (currentView == characterView) RefreshCharacterChoice();
         }
 
-        private void RunAccountAction(string route, string body, Action<string> success, TMP_Text statusLabel)
+        private void RunAccountAction(string route, string body, Action<string> success, TMP_Text statusLabel, int timeout = 8)
         {
             var token = GameSession.SessionToken;
             if (accountBusy || string.IsNullOrEmpty(token)) return;
             accountBusy = true;
             statusLabel.text = "Working…";
             RefreshLobbyView();
-            StartCoroutine(AccountRequest(GameSession.Address, "POST", route, body, token, response =>
+            StartCoroutine(PerformAccountAction());
+
+            IEnumerator PerformAccountAction()
             {
-                statusLabel.text = "";
-                success(response);
-            }, (status, message) =>
-            {
-                statusLabel.text = message;
-                SessionFailure(token, status, message);
-            }, () =>
-            {
-                accountBusy = false;
-                refreshAt = 0;
-                RefreshLobbyView();
-            }));
+                try
+                {
+                    if (!GameSession.IsLan && string.IsNullOrEmpty(GameSession.Address)) yield return ResolveOnlineRoute();
+                    if (string.IsNullOrEmpty(GameSession.Address))
+                    {
+                        statusLabel.text = OnlineConnection.Unavailable;
+                        yield break;
+                    }
+                    yield return AccountRequest(GameSession.Address, "POST", route, body, token, response =>
+                    {
+                        statusLabel.text = "";
+                        success(response);
+                    }, (status, message) =>
+                    {
+                        statusLabel.text = message;
+                        if (status == 401 || CanReconnect(status)) SessionFailure(token, status, message);
+                    }, timeout: timeout);
+                }
+                finally
+                {
+                    accountBusy = false;
+                    refreshAt = 0;
+                    RefreshLobbyView();
+                }
+            }
         }
 
         private static IEnumerator AccountRequest(string address, string method, string route, string body, string token,
@@ -414,22 +401,21 @@ namespace AllInSect
             return request.responseCode == 429 ? "Too many attempts. Try again in a minute." : "Could not complete the request.";
         }
 
-        [Serializable] private sealed class LoginInput { public string email, username, password; }
+        [Serializable] private sealed class LoginInput { public string email, username, password, brsToken; }
         [Serializable] private sealed class TokenInput { public string token; }
         [Serializable] private sealed class AuthResponse { public string token; }
         [Serializable] private sealed class AccountError { public string error; }
-        [Serializable] private sealed class ClaimResponse { public int chips; public AccountProfile profile; }
         [Serializable]
         private sealed class AccountProfile
         {
             public string username, nextWeek;
             public int balance, weeklyChips, semesterId;
-            public bool canClaim;
+            public bool brsImported, awardedThisWeek;
         }
         [Serializable]
         private sealed class RoomInfo
         {
-            public string id, name, yourCharacter;
+            public string id, name, host, yourCharacter;
             public int players, capacity;
             public string[] takenCharacters;
         }

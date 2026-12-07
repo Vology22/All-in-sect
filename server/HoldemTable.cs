@@ -22,12 +22,13 @@ sealed partial class HoldemTable(PlayerStore store)
     private IEnumerable<Seat> Live => InHand.Where(seat => !seat.Folded);
     private bool HandRunning => street is not ("Waiting" or "Result");
 
-    public (int Players, string[] Taken, string? Yours) Occupancy(long playerId)
+    public (Player[] Members, string[] Taken, string? Yours) Occupancy(long playerId)
     {
         lock (gate)
         {
             UpdateTable();
-            return (Players.Count(seat => !seat.Departed), Players.Select(seat => seat.Character).ToArray(),
+            return (Players.Where(seat => !seat.Departed).Select(seat => seat.Player).ToArray(),
+                Players.Select(seat => seat.Character).ToArray(),
                 Players.FirstOrDefault(seat => !seat.Departed && seat.Player.Id == playerId)?.Character);
         }
     }
@@ -48,6 +49,7 @@ sealed partial class HoldemTable(PlayerStore store)
             UpdateTable();
             var existing = Players.FirstOrDefault(seat => seat.Player.Id == player.Id);
             if (existing is { Departed: true }) throw new TableError("Your previous hand is still settling.");
+            int balance = store.JoiningBalance(player);
             if (existing is not null) return Snapshot(FindSeat(player.Id));
             if (!Characters.Contains(character, StringComparer.Ordinal))
                 throw new TableError("Choose a character before taking a seat.", 400);
@@ -55,8 +57,7 @@ sealed partial class HoldemTable(PlayerStore store)
                 throw new TableError("That character has already been taken.");
             int index = OpenSeat();
             if (index < 0) throw new TableError("The table is full.");
-            int balance = store.TableBalance(player.Id);
-            if (balance == 0) throw new TableError("Claim chips in the lobby before joining.");
+            if (balance == 0) throw new TableError("You are out of chips for this week.");
             var seat = new Seat(index, player, character!, balance);
             seats[index] = seat;
             version++;

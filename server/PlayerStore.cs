@@ -6,7 +6,7 @@ using Microsoft.Data.Sqlite;
 
 sealed record Player(long Id, string Username);
 sealed record PlayerProfile(string Username, int Balance, int? WeeklyChips, double? Score,
-    int? SemesterId, int? ExamCount, bool CanClaim, string NextWeek);
+    int? SemesterId, int? ExamCount, bool BrsImported, bool AwardedThisWeek, string NextWeek);
 
 sealed class PlayerStore : IDisposable
 {
@@ -65,18 +65,23 @@ sealed class PlayerStore : IDisposable
             );
             """);
         command.ExecuteNonQuery();
+        using var migrate = Command(db, $"""
+            UPDATE players SET weekly_chips = CAST(ROUND({BrsAward.MinimumChips} + {BrsAward.ChipsPerPercent} * brs_score) AS INTEGER)
+            WHERE brs_score IS NOT NULL AND COALESCE(weekly_chips, 0) <> ROUND({BrsAward.MinimumChips} + {BrsAward.ChipsPerPercent} * brs_score)
+            """);
+        migrate.ExecuteNonQuery();
     }
 
     public void Dispose() => practiceDatabase?.Dispose();
 
-    public string Register(string? email, string? username, string? password)
+    public string Register(string? email, string? username, string? password, BrsAward award)
     {
         var address = NormalizeEmail(email);
         var name = NormalizeUsername(username);
         if (password is null || password.Length is < 10 or > 128)
             throw new TableError("Use a new game password of 10–128 characters.", 400);
 
-        return CreatePlayer(address, name, passwords.HashPassword(address, password), 0);
+        return CreatePlayer(address, name, passwords.HashPassword(address, password), 0, award);
     }
 
     public string RegisterGuest(string? username)
@@ -85,7 +90,7 @@ sealed class PlayerStore : IDisposable
         return CreatePlayer($"{Guid.NewGuid():N}@invalid", NormalizeUsername(username), "", PracticeStack);
     }
 
-    private string CreatePlayer(string address, string name, string hash, int startingBalance)
+    private string CreatePlayer(string address, string name, string hash, int startingBalance, BrsAward? award = null)
     {
         using var db = Open();
         using var transaction = db.BeginTransaction();
@@ -101,6 +106,11 @@ sealed class PlayerStore : IDisposable
             throw new TableError(practiceDatabase is null ? "Email or username already registered." : "This nickname is already used.");
         }
 
+        if (award is not null)
+        {
+            WriteAward(db, transaction, id, award);
+            CreditWeekly(db, transaction, id);
+        }
         var token = NewSession(db, id, transaction);
         transaction.Commit();
         return token;
@@ -160,16 +170,26 @@ sealed class PlayerStore : IDisposable
     public void SaveAward(long id, BrsAward award)
     {
         using var db = Open();
+        using var transaction = db.BeginTransaction();
+        WriteAward(db, transaction, id, award);
+        CreditWeekly(db, transaction, id);
+        transaction.Commit();
+    }
+
+    private void WriteAward(SqliteConnection db, SqliteTransaction transaction, long id, BrsAward award)
+    {
         using var command = Command(db, """
             UPDATE players SET semester_id = $semester, exam_count = $exams, brs_score = $score,
                 weekly_chips = $chips, award_period = $period WHERE id = $id
             """, ("$semester", award.SemesterId), ("$exams", award.ExamCount), ("$score", (double)award.Score),
             ("$chips", award.WeeklyChips), ("$period", AwardPeriod()), ("$id", id));
+        command.Transaction = transaction;
         command.ExecuteNonQuery();
     }
 
     public PlayerProfile Profile(Player player)
     {
+        if (practiceDatabase is null) CreditWeekly(player.Id);
         var week = Week();
         using var db = Open();
         using var command = Command(db, """
@@ -182,25 +202,43 @@ sealed class PlayerStore : IDisposable
         bool hasAward = !reader.IsDBNull(5) && reader.GetString(5) == AwardPeriod();
         return new PlayerProfile(player.Username, reader.GetInt32(0), hasAward ? reader.GetInt32(1) : null,
             hasAward ? reader.GetDouble(2) : null, hasAward && !reader.IsDBNull(3) ? reader.GetInt32(3) : null,
-            hasAward ? reader.GetInt32(4) : null, hasAward && !reader.GetBoolean(6), week.AddDays(7).ToString("yyyy-MM-dd"));
+            hasAward ? reader.GetInt32(4) : null, hasAward, reader.GetBoolean(6), week.AddDays(7).ToString("yyyy-MM-dd"));
     }
 
-    public int Claim(long id)
+    public int CreditWeekly(long? id = null)
     {
         using var db = Open();
         using var transaction = db.BeginTransaction();
+        int chips = CreditWeekly(db, transaction, id);
+        transaction.Commit();
+        return chips;
+    }
+
+    private int CreditWeekly(SqliteConnection db, SqliteTransaction transaction, long? id)
+    {
         using var command = Command(db, """
             INSERT INTO weekly_claims (player_id, week, chips)
-            SELECT id, $week, weekly_chips FROM players WHERE id = $id AND award_period = $period
+            SELECT id, $week, weekly_chips FROM players
+            WHERE ($id IS NULL OR id = $id) AND award_period = $period
+                AND weekly_chips >= $minimum AND balance < weekly_chips
             ON CONFLICT (player_id, week) DO NOTHING
-            RETURNING chips
-            """, ("$id", id), ("$week", Week().ToString("yyyy-MM-dd")), ("$period", AwardPeriod()));
+            RETURNING player_id, chips
+            """, ("$id", id), ("$week", Week().ToString("yyyy-MM-dd")), ("$period", AwardPeriod()),
+            ("$minimum", BrsAward.MinimumChips));
         command.Transaction = transaction;
-        if (command.ExecuteScalar() is not long chips)
-            throw new TableError("Already claimed this week, or a fresh BRS import is needed.");
-        ChangeBalance(db, transaction, id, checked((int)chips));
-        transaction.Commit();
-        return (int)chips;
+        var credits = new List<(long PlayerId, int Chips)>();
+        using (var rows = command.ExecuteReader())
+            while (rows.Read()) credits.Add((rows.GetInt64(0), rows.GetInt32(1)));
+        foreach (var credit in credits) ChangeBalance(db, transaction, credit.PlayerId, credit.Chips);
+        return id.HasValue && credits.Count > 0 ? credits[0].Chips : 0;
+    }
+
+    public int JoiningBalance(Player player)
+    {
+        if (practiceDatabase is not null) return TableBalance(player.Id);
+        var profile = Profile(player);
+        if (!profile.BrsImported) throw new TableError("Import BRS results before joining an online room.", 403);
+        return profile.Balance;
     }
 
     public int TableBalance(long id)

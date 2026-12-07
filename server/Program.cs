@@ -20,6 +20,7 @@ builder.Services.AddSingleton(services => new PlayerStore(
     lanMode ? null : builder.Configuration["ALLINSECT_DB_PATH"] ?? Path.Combine(builder.Environment.ContentRootPath, "data", "all-in-sect.db"),
     services.GetRequiredService<TimeProvider>()));
 builder.Services.AddSingleton<PokerRooms>();
+if (!lanMode) builder.Services.AddHostedService<WeeklyBrsCredits>();
 builder.Services.AddHttpClient<BrsClient>(client =>
 {
     client.BaseAddress = new Uri("https://grade.sfedu.ru/api/v1/student/");
@@ -70,7 +71,15 @@ if (lanMode)
 else
 {
     var auth = app.MapGroup("/auth").RequireRateLimiting("auth");
-    auth.MapPost("/register", (Registration input) => Result(() => new { token = store.Register(input.Email, input.Username, input.Password) }));
+    auth.MapPost("/register", async (HttpContext context, Registration input, BrsClient brs) =>
+    {
+        try
+        {
+            var award = await brs.ImportAsync(input.BrsToken, context.RequestAborted);
+            return Results.Ok(new { token = store.Register(input.Email, input.Username, input.Password, award) });
+        }
+        catch (TableError error) { return Error(error); }
+    });
     auth.MapPost("/login", (Login input) => Result(() => new { token = store.Login(input.Email, input.Password) }));
     app.MapPost("/brs/import", async (HttpContext context, BrsInput input, BrsClient brs) =>
     {
@@ -85,7 +94,7 @@ else
     });
     app.MapPost("/chips/claim", (HttpContext context) => WithPlayer(context, player => new
     {
-        chips = store.Claim(player.Id),
+        chips = store.CreditWeekly(player.Id),
         profile = store.Profile(player)
     }));
 }
@@ -94,7 +103,7 @@ app.MapPost("/auth/logout", (HttpContext context) => WithPlayer(context, player 
 {
     if (lanMode)
     {
-        rooms.RemoveGuest(player);
+        rooms.RemovePlayer(player);
         store.ForgetGuest(player.Id);
     }
     else store.Logout(Token(context));
@@ -105,7 +114,7 @@ app.MapGet("/me", (HttpContext context) => WithPlayer(context, store.Profile));
 
 app.MapGet("/online", () => new { online = rooms.Online() });
 app.MapGet("/rooms", (HttpContext context) => WithPlayer(context, player => rooms.List(player.Id)));
-app.MapPost("/rooms", (HttpContext context) => WithPlayer(context, rooms.Create));
+app.MapPost("/rooms", (HttpContext context, CreateRoom? input) => WithPlayer(context, player => rooms.Create(player, input?.Character)));
 app.MapPost("/join", (HttpContext context, Join input) => WithPlayer(context, player => rooms.Join(player, input.RoomId, input.Character)));
 app.MapGet("/table", (HttpContext context) => WithPlayer(context, rooms.View));
 app.MapPost("/action", (HttpContext context, Move move) => WithPlayer(context, player => rooms.Act(player, move)));
@@ -175,7 +184,8 @@ static IResult Result(Func<object> operation)
 static IResult Error(TableError error) => Results.Json(new { error = error.Message }, statusCode: error.Status);
 
 record Guest(string? Username);
-record Registration(string? Email, string? Username, string? Password);
+record Registration(string? Email, string? Username, string? Password, string? BrsToken);
+record CreateRoom(string? Character);
 record Login(string? Email, string? Password);
 record BrsInput(string? Token);
 record Join(string? RoomId, string? Character);

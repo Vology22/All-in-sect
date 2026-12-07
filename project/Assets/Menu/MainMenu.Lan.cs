@@ -118,7 +118,6 @@ namespace AllInSect
                 if (string.IsNullOrEmpty(GameSession.SessionToken)) LanServerHost.Stop();
             }
 
-            if (!string.IsNullOrEmpty(GameSession.SessionToken)) CreateRoom();
         }
 
         private IEnumerator LoginLan(string address, string ip, int port, string name, Action done = null)

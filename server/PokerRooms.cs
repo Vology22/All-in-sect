@@ -1,4 +1,5 @@
-sealed record RoomSummary(string Id, string Name, int Players, int Capacity, string[] TakenCharacters, string? YourCharacter);
+sealed record RoomSummary(string Id, string Name, string Host, int Players, int Capacity,
+    string[] TakenCharacters, string? YourCharacter);
 sealed record Lobby(int Online, RoomSummary[] Rooms);
 
 sealed class PokerRooms(PlayerStore store)
@@ -27,36 +28,32 @@ sealed class PokerRooms(PlayerStore store)
     {
         lock (gate)
         {
-            var now = Environment.TickCount64;
             var summaries = new List<RoomSummary>();
             foreach (var room in rooms.Values.ToArray())
             {
-                var occupancy = room.Table.Occupancy(playerId);
-                int count = occupancy.Players;
-                if (count == 0 && now - room.LastOccupied >= 900_000)
-                {
-                    rooms.Remove(room.Id);
-                    continue;
-                }
-                if (count > 0) room.LastOccupied = now;
-                summaries.Add(new RoomSummary(room.Id, room.Name, count, HoldemTable.Characters.Length, occupancy.Taken, occupancy.Yours));
+                if (RefreshRoom(room, playerId) is { } summary) summaries.Add(summary);
             }
-            return new Lobby(Online(), summaries.OrderBy(room => room.Players >= room.Capacity && room.YourCharacter is null).ToArray());
+            return new Lobby(Online(), summaries.OrderByDescending(room => room.YourCharacter is not null)
+                .ThenBy(room => room.TakenCharacters.Length == room.Capacity).ToArray());
         }
     }
 
-    public RoomSummary Create(Player player)
+    public RoomSummary Create(Player player, string? character)
     {
         lock (gate)
         {
-            var lobby = List(player.Id);
-            if (rooms.Values.FirstOrDefault(room => room.Owner == player.Id) is { } existing)
-                return lobby.Rooms.Single(room => room.Id == existing.Id);
+            if (FindRoom(player.Id) is { } existing)
+            {
+                var previous = RefreshRoom(existing, player.Id);
+                if (previous?.YourCharacter is not null) return previous;
+                if (previous is not null) throw new TableError("Your previous hand is still settling.");
+            }
 
             var id = Guid.NewGuid().ToString("N");
-            var room = new Room(id, $"{player.Username}'s table", player.Id, new HoldemTable(store));
+            var room = new Room(id, $"{player.Username}'s table", player, new HoldemTable(store));
+            room.Table.Join(player, character ?? HoldemTable.Characters[0]);
             rooms.Add(id, room);
-            return new RoomSummary(id, room.Name, 0, HoldemTable.Characters.Length, [], null);
+            return RefreshRoom(room, player.Id)!;
         }
     }
 
@@ -64,13 +61,11 @@ sealed class PokerRooms(PlayerStore store)
     {
         lock (gate)
         {
-            if (roomId is null || !rooms.TryGetValue(roomId, out var room))
+            if (roomId is null || !rooms.TryGetValue(roomId, out var room) || RefreshRoom(room, player.Id) is null)
                 throw new TableError("This room is no longer available. Return to the lobby.", 404);
             if (rooms.Values.Any(other => other != room && other.Table.Contains(player.Id)))
                 throw new TableError("You already have a seat at another table.");
-            var reply = room.Table.Join(player, character);
-            room.LastOccupied = Environment.TickCount64;
-            return reply;
+            return room.Table.Join(player, character);
         }
     }
 
@@ -81,14 +76,24 @@ sealed class PokerRooms(PlayerStore store)
     public object WriteChat(Player player, string? text) => AtRoom(player, table => table.WriteChat(player.Id, text));
     public object ReadVoice(Player player, long after) => AtRoom(player, table => table.ReadVoice(player.Id, after));
     public object WriteVoice(Player player, byte[]? samples) => AtRoom(player, table => table.WriteVoice(player.Id, samples));
-    public object Leave(Player player) => AtRoom(player, table => table.Leave(player.Id));
-
-    public void RemoveGuest(Player player)
+    public object Leave(Player player)
     {
         lock (gate)
         {
-            var room = rooms.Values.FirstOrDefault(room => room.Table.Contains(player.Id));
-            room?.Table.Leave(player.Id);
+            if (FindRoom(player.Id) is { } room && RefreshRoom(room, player.Id)?.YourCharacter is not null)
+            {
+                room.Table.Leave(player.Id);
+                RefreshRoom(room, player.Id);
+            }
+            return new { left = true };
+        }
+    }
+
+    public void RemovePlayer(Player player)
+    {
+        lock (gate)
+        {
+            Leave(player);
             seen.Remove(player.Id);
         }
     }
@@ -97,15 +102,29 @@ sealed class PokerRooms(PlayerStore store)
     {
         lock (gate)
         {
-            var room = rooms.Values.FirstOrDefault(room => room.Table.Contains(player.Id))
+            var room = FindRoom(player.Id)
                 ?? throw new TableError("Join the table first.", 404);
-            room.LastOccupied = Environment.TickCount64;
             return action(room.Table);
         }
     }
 
-    private sealed record Room(string Id, string Name, long Owner, HoldemTable Table)
+    private Room? FindRoom(long playerId) => rooms.Values.FirstOrDefault(room => room.Table.Contains(playerId));
+
+    private RoomSummary? RefreshRoom(Room room, long playerId)
     {
-        public long LastOccupied { get; set; } = Environment.TickCount64;
+        var (members, taken, yours) = room.Table.Occupancy(playerId);
+        if (members.Length == 0)
+        {
+            rooms.Remove(room.Id);
+            return null;
+        }
+        if (!members.Any(member => member.Id == room.Host.Id)) room.Host = members[0];
+        return new RoomSummary(room.Id, room.Name, room.Host.Username, members.Length,
+            HoldemTable.Characters.Length, taken, yours);
+    }
+
+    private sealed record Room(string Id, string Name, Player Owner, HoldemTable Table)
+    {
+        public Player Host { get; set; } = Owner;
     }
 }
