@@ -33,12 +33,17 @@ sealed class BrsClient(HttpClient client)
 
         try
         {
-            var list = await ReadAsync<Dictionary<string, JsonElement>>("semester_list", token, "", cancellation);
+            var semesterList = ReadAsync<Dictionary<string, JsonElement>>("semester_list", token, cancellation);
+            var currentDisciplines = GetDisciplinesAsync(token, cancellation);
+            await Task.WhenAll(semesterList, currentDisciplines);
+            var list = await semesterList;
+            var current = await currentDisciplines;
             var semesters = list.Values
                 .Where(value => value.ValueKind == JsonValueKind.Object)
                 .Select(value => value.Deserialize<Semester>(Json))
                 .OfType<Semester>()
-                .Where(semester => semester.Id > 0)
+                .Where(semester => semester.Id > 0 &&
+                    (semester.Type is null || string.Equals(semester.Type, "semester", StringComparison.OrdinalIgnoreCase)))
                 .DistinctBy(semester => semester.Id)
                 .OrderByDescending(semester => semester.Id)
                 .ToArray();
@@ -46,26 +51,27 @@ sealed class BrsClient(HttpClient client)
             if (semesters.Length == 0)
                 throw new TableError("BRS returned no recognized semesters.", 422);
 
-            if (semesters.Length == 1)
-            {
-                var current = await GetDisciplinesAsync(token, semesters[0].Id, cancellation);
-                bool firstSemester = current.Length == 0
-                    ? semesters[0].Num == 1
-                    : current.Any(item => item.GradeNum == 1 && (item.SemesterNum ?? semesters[0].Num) == 1);
-                if (firstSemester)
-                    return BrsAward.Calculate(null, []);
-                throw new TableError("A previous semester could not be found in BRS.", 422);
-            }
+            int currentId = current.Select(item => item.SemesterId).OfType<int>().Where(id => id > 0)
+                .DefaultIfEmpty(semesters[0].Id).Max();
+            var activeSemester = Array.Find(semesters, semester => semester.Id == currentId);
+            bool firstSemester = current.Length == 0
+                ? semesters.Length == 1 && activeSemester?.Num == 1
+                : current.Any(item => item.SemesterId.GetValueOrDefault(currentId) == currentId
+                    && item.GradeNum == 1 && (item.SemesterNum ?? activeSemester?.Num) == 1);
+            if (firstSemester) return BrsAward.Calculate(null, []);
 
-            var previous = semesters[1].Id;
-            var disciplines = await GetDisciplinesAsync(token, previous, cancellation);
+            var previous = Array.Find(semesters, semester => semester.Id < currentId);
+            if (previous is null)
+                throw new TableError("A previous semester could not be found in BRS.", 422);
+
+            var disciplines = await GetDisciplinesAsync(token, cancellation, previous.Id);
             var examCourseScores = disciplines
                 .Where(item => !item.Hidden && !item.WasRemoved && !item.IsBonus
                     && (string.Equals(item.Type, "exam", StringComparison.OrdinalIgnoreCase) || item.Type == "Экзамен")
                     && item.Id > 0 && item.SemesterPoints >= 0 && item.SemesterMaximum > 0)
                 .GroupBy(item => item.Id)
                 .Select(group => group.Max(item => Math.Min(100m, 100m * item.SemesterPoints!.Value / item.SemesterMaximum!.Value)));
-            return BrsAward.Calculate(previous, examCourseScores);
+            return BrsAward.Calculate(previous.Id, examCourseScores);
         }
         catch (Exception error) when (error is JsonException or HttpRequestException || error is TaskCanceledException && !cancellation.IsCancellationRequested)
         {
@@ -73,18 +79,19 @@ sealed class BrsClient(HttpClient client)
         }
     }
 
-    private async Task<Discipline[]> GetDisciplinesAsync(string token, int semester, CancellationToken cancellation)
+    private async Task<Discipline[]> GetDisciplinesAsync(string token, CancellationToken cancellation, int? semester = null)
     {
-        var result = await ReadAsync<StudentData>("", token, $"&sem_id={semester}", cancellation);
+        var result = await ReadAsync<StudentData>("", token, cancellation, semester);
         var disciplines = result.Disciplines?.OfType<Discipline>().ToArray() ?? throw new JsonException("Missing disciplines.");
-        if (disciplines.Any(item => item.SemesterId is > 0 && item.SemesterId != semester))
+        if (semester is int expected && disciplines.Any(item => item.SemesterId is > 0 && item.SemesterId != expected))
             throw new TableError("BRS returned results for a different semester.", 502);
         return disciplines;
     }
 
-    private async Task<T> ReadAsync<T>(string route, string token, string query, CancellationToken cancellation) where T : class
+    private async Task<T> ReadAsync<T>(string route, string token, CancellationToken cancellation, int? semester = null) where T : class
     {
-        var url = $"{route}?token={Uri.EscapeDataString(token)}{query}";
+        var url = $"{route}?token={Uri.EscapeDataString(token)}";
+        if (semester is int id) url += $"&SemesterID={id}";
         using var response = await client.GetAsync(url, cancellation);
         var body = await response.Content.ReadAsStringAsync(cancellation);
         if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized ||
@@ -95,7 +102,7 @@ sealed class BrsClient(HttpClient client)
     }
 
     private sealed record Envelope<T>(T? Response);
-    private sealed record Semester(int Id, int? Num);
+    private sealed record Semester(int Id, int? Num, string? Type);
     private sealed record StudentData(Discipline[]? Disciplines);
     private sealed record Discipline(
         int Id,

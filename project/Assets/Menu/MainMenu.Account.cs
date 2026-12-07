@@ -191,6 +191,7 @@ namespace AllInSect
                     {
                         if (token != GameSession.SessionToken || accountBusy) return;
                         profile = JsonUtility.FromJson<AccountProfile>(body);
+                        if (!GameSession.IsLan) UpdateHomeWallet(profile, token);
                         RefreshLobbyView();
                     }, (status, message) => SessionFailure(token, status, message), timeout: timeout);
 
@@ -311,6 +312,7 @@ namespace AllInSect
             RunAccountAction("/brs/import", JsonUtility.ToJson(new TokenInput { token = value }), body =>
             {
                 profile = JsonUtility.FromJson<AccountProfile>(body);
+                UpdateHomeWallet(profile, GameSession.OnlineSessionToken);
                 RefreshLobbyView();
                 brsMessage.text = $"BRS imported · {profile.balance:N0} chips in your wallet";
             }, brsMessage, timeout: 28);
@@ -410,6 +412,7 @@ namespace AllInSect
         {
             public string username, nextWeek;
             public int balance, weeklyChips, semesterId;
+            public long serverUnixTime, nextWeekUnixTime;
             public bool brsImported, awardedThisWeek;
         }
         [Serializable]

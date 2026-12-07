@@ -26,7 +26,8 @@ namespace AllInSect
 
         public static bool IsLan { get; private set; }
         public static string Address => (IsLan ? lanAddress : onlineRoute) ?? "";
-        public static string SessionToken => IsLan ? lanToken ?? "" :
+        public static string SessionToken => IsLan ? lanToken ?? "" : OnlineSessionToken;
+        internal static string OnlineSessionToken =>
             PlayerPrefs.GetString(AccountServerKey) == OnlineAddress ? PlayerPrefs.GetString(AccountTokenKey, "") : "";
         public static string LanHostIp { get; private set; }
         public static string LanHostAddress { get; private set; }
@@ -105,11 +106,16 @@ namespace AllInSect
             if (IsLan) ClearLanSession();
             else
             {
-                PlayerPrefs.DeleteKey(AccountServerKey);
-                PlayerPrefs.DeleteKey(AccountTokenKey);
-                PlayerPrefs.Save();
+                ClearOnlineAccount();
                 RoomId = null;
             }
+        }
+
+        internal static void ClearOnlineAccount()
+        {
+            PlayerPrefs.DeleteKey(AccountServerKey);
+            PlayerPrefs.DeleteKey(AccountTokenKey);
+            PlayerPrefs.Save();
         }
 
         private static void ClearLanSession()

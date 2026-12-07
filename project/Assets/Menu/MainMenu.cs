@@ -46,6 +46,7 @@ namespace AllInSect
         private void Update()
         {
             TickAccount();
+            if (currentView == mainView) TickHomeWallet();
             if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame && currentView != mainView)
                 OpenHome();
         }
@@ -57,6 +58,7 @@ namespace AllInSect
             foreach (var page in pages)
                 page.SetActive(page == view);
             currentView = view;
+            if (view == mainView) nextHomeWalletPoll = 0;
         }
 
         public void OpenHome()

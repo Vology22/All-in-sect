@@ -6,11 +6,13 @@ using Microsoft.Data.Sqlite;
 
 sealed record Player(long Id, string Username);
 sealed record PlayerProfile(string Username, int Balance, int? WeeklyChips, double? Score,
-    int? SemesterId, int? ExamCount, bool BrsImported, bool AwardedThisWeek, string NextWeek);
+    int? SemesterId, int? ExamCount, bool BrsImported, bool AwardedThisWeek, string NextWeek,
+    long ServerUnixTime, long NextWeekUnixTime);
 
 sealed class PlayerStore : IDisposable
 {
     private const int PracticeStack = 500;
+    private static readonly TimeSpan MoscowOffset = TimeSpan.FromHours(3);
     private readonly string connectionString;
     private readonly SqliteConnection? practiceDatabase;
     private readonly PasswordHasher<string> passwords = new();
@@ -108,8 +110,9 @@ sealed class PlayerStore : IDisposable
 
         if (award is not null)
         {
-            WriteAward(db, transaction, id, award);
-            CreditWeekly(db, transaction, id);
+            var now = MoscowNow();
+            WriteAward(db, transaction, id, award, now);
+            CreditWeekly(db, transaction, id, now);
         }
         var token = NewSession(db, id, transaction);
         transaction.Commit();
@@ -169,28 +172,32 @@ sealed class PlayerStore : IDisposable
 
     public void SaveAward(long id, BrsAward award)
     {
+        var now = MoscowNow();
         using var db = Open();
         using var transaction = db.BeginTransaction();
-        WriteAward(db, transaction, id, award);
-        CreditWeekly(db, transaction, id);
+        WriteAward(db, transaction, id, award, now);
+        CreditWeekly(db, transaction, id, now);
         transaction.Commit();
     }
 
-    private void WriteAward(SqliteConnection db, SqliteTransaction transaction, long id, BrsAward award)
+    private static void WriteAward(SqliteConnection db, SqliteTransaction transaction, long id, BrsAward award, DateTimeOffset now)
     {
         using var command = Command(db, """
             UPDATE players SET semester_id = $semester, exam_count = $exams, brs_score = $score,
                 weekly_chips = $chips, award_period = $period WHERE id = $id
             """, ("$semester", award.SemesterId), ("$exams", award.ExamCount), ("$score", (double)award.Score),
-            ("$chips", award.WeeklyChips), ("$period", AwardPeriod()), ("$id", id));
+            ("$chips", award.WeeklyChips), ("$period", AwardPeriod(now)), ("$id", id));
         command.Transaction = transaction;
         command.ExecuteNonQuery();
     }
 
     public PlayerProfile Profile(Player player)
     {
-        if (practiceDatabase is null) CreditWeekly(player.Id);
-        var week = Week();
+        var now = MoscowNow();
+        if (practiceDatabase is null) CreditWeekly(player.Id, now);
+        var week = Week(now);
+        var nextWeek = week.AddDays(7);
+        long nextWeekUnixTime = new DateTimeOffset(nextWeek.ToDateTime(TimeOnly.MinValue), MoscowOffset).ToUnixTimeSeconds();
         using var db = Open();
         using var command = Command(db, """
             SELECT balance, weekly_chips, brs_score, semester_id, exam_count, award_period,
@@ -199,22 +206,25 @@ sealed class PlayerStore : IDisposable
             """, ("$id", player.Id), ("$week", week.ToString("yyyy-MM-dd")));
         using var reader = command.ExecuteReader();
         if (!reader.Read()) throw new TableError("Sign in again.", 401);
-        bool hasAward = !reader.IsDBNull(5) && reader.GetString(5) == AwardPeriod();
+        bool hasAward = !reader.IsDBNull(5) && reader.GetString(5) == AwardPeriod(now);
         return new PlayerProfile(player.Username, reader.GetInt32(0), hasAward ? reader.GetInt32(1) : null,
             hasAward ? reader.GetDouble(2) : null, hasAward && !reader.IsDBNull(3) ? reader.GetInt32(3) : null,
-            hasAward ? reader.GetInt32(4) : null, hasAward, reader.GetBoolean(6), week.AddDays(7).ToString("yyyy-MM-dd"));
+            hasAward ? reader.GetInt32(4) : null, hasAward, reader.GetBoolean(6),
+            nextWeek.ToString("yyyy-MM-dd"), now.ToUnixTimeSeconds(), nextWeekUnixTime);
     }
 
-    public int CreditWeekly(long? id = null)
+    public int CreditWeekly(long? id = null) => CreditWeekly(id, MoscowNow());
+
+    private int CreditWeekly(long? id, DateTimeOffset now)
     {
         using var db = Open();
         using var transaction = db.BeginTransaction();
-        int chips = CreditWeekly(db, transaction, id);
+        int chips = CreditWeekly(db, transaction, id, now);
         transaction.Commit();
         return chips;
     }
 
-    private int CreditWeekly(SqliteConnection db, SqliteTransaction transaction, long? id)
+    private static int CreditWeekly(SqliteConnection db, SqliteTransaction transaction, long? id, DateTimeOffset now)
     {
         using var command = Command(db, """
             INSERT INTO weekly_claims (player_id, week, chips)
@@ -223,7 +233,7 @@ sealed class PlayerStore : IDisposable
                 AND weekly_chips >= $minimum AND balance < weekly_chips
             ON CONFLICT (player_id, week) DO NOTHING
             RETURNING player_id, chips
-            """, ("$id", id), ("$week", Week().ToString("yyyy-MM-dd")), ("$period", AwardPeriod()),
+            """, ("$id", id), ("$week", Week(now).ToString("yyyy-MM-dd")), ("$period", AwardPeriod(now)),
             ("$minimum", BrsAward.MinimumChips));
         command.Transaction = transaction;
         var credits = new List<(long PlayerId, int Chips)>();
@@ -286,17 +296,16 @@ sealed class PlayerStore : IDisposable
         return token;
     }
 
-    private DateTimeOffset MoscowNow() => clock.GetUtcNow().ToOffset(TimeSpan.FromHours(3));
+    private DateTimeOffset MoscowNow() => clock.GetUtcNow().ToOffset(MoscowOffset);
 
-    private DateOnly Week()
+    private static DateOnly Week(DateTimeOffset now)
     {
-        var day = DateOnly.FromDateTime(MoscowNow().DateTime);
+        var day = DateOnly.FromDateTime(now.DateTime);
         return day.AddDays(-((int)day.DayOfWeek + 6) % 7);
     }
 
-    private string AwardPeriod()
+    private static string AwardPeriod(DateTimeOffset now)
     {
-        var now = MoscowNow();
         return now.Month switch
         {
             >= 9 => $"{now.Year}-autumn",
