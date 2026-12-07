@@ -57,18 +57,27 @@ public static class BakePokerBar
         var seatCloth = Mat("Chair upholstery", 0x77342A, .37f);
         room.viewpoints = new Transform[2];
         room.seatedCharacters = new GameObject[2];
+        room.firstPersonCharacters = new GameObject[2];
         for (int i = 0; i < 2; i++)
         {
-            var seat = Group(tableArea, i == 0 ? "Seat 1 | Ant" : "Seat 2 | Fly", new(0,0,i == 0 ? -.93f : .93f), i * 180);
+            var seat = Group(tableArea, i == 0 ? "Seat 1 | Spider" : "Seat 2 | Fly", new(0,0,i == 0 ? -.93f : .93f), i * 180);
             Model(seat,"Casino chair","PokerFurniture/CasinoChair",new(0,.014f,-.16f),0,Vector3.zero,seatCloth);
-            string character = i == 0 ? "ANT_Starter" : "FLY_OfficeWorker";
-            var skin = Mat(i == 0 ? "Ant palette" : "Fly palette", 0xFFFFFF, .15f);
+            string character = i == 0 ? "SPIDER_Grandpa" : "FLY_OfficeWorker";
+            var skin = Mat(i == 0 ? "Spider palette" : "Fly palette", 0xFFFFFF, .15f);
             skin.mainTexture = Resources.Load<Texture2D>($"PokerCharacters/{character}_Palette");
             EditorUtility.SetDirty(skin);
             var actor = (GameObject)PrefabUtility.InstantiatePrefab(Resources.Load<GameObject>($"PokerCharacters/{character}_Seated"), seat);
             actor.transform.localPosition = new Vector3(0,.025f,0);
             Paint(actor, skin);
             room.seatedCharacters[i] = actor;
+            if (i == 0)
+            {
+                var arms = (GameObject)PrefabUtility.InstantiatePrefab(
+                    Resources.Load<GameObject>("PokerCharacters/SPIDER_Grandpa_FirstPersonArms"), seat);
+                arms.transform.localPosition = actor.transform.localPosition;
+                Paint(arms, skin);
+                room.firstPersonCharacters[i] = arms;
+            }
             room.viewpoints[i] = Group(seat,"First-person viewpoint",new(0,1.19f,-.015f));
             room.viewpoints[i].localRotation = Quaternion.Euler(24,0,0);
         }

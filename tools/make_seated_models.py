@@ -1,4 +1,4 @@
-"""Bake static seating poses from the two original GLBs into Unity resources."""
+"""Bake static seating poses and first-person arms from the original GLBs."""
 
 import json
 import math
@@ -84,23 +84,83 @@ def pose_vertex(vertex):
     return x, y, z
 
 
+def pose_spider_vertex(vertex):
+    x, y, z = pose_vertex(vertex)
+    if abs(x) >= .145 and .75 <= y <= 1.04 and abs(z) <= .03:
+        baseline = .783 if y < .84 else .888 if y < .94 else .993
+        upper, forearm = {
+            .783: ((.85, -.28, .60), (.30, .05, .95)),
+            .888: ((.55, -.36, .76), (.10, -.10, .99)),
+            .993: ((.35, -.50, .79), (-.08, -.18, .98)),
+        }[baseline]
+        side = 1 if x > 0 else -1
+        shoulder, elbow = .106, .385
+        base = (shoulder, baseline, 0)
+        distance = abs(x) - shoulder
+        if distance < elbow - shoulder:
+            x, y, z = arm_point(distance, y - baseline, z, base, upper)
+        else:
+            joint = arm_point(elbow - shoulder, 0, 0, base, upper)
+            direction = blend(upper, forearm, .5) if abs(distance - (elbow - shoulder)) < .0001 else forearm
+            x, y, z = arm_point(distance - (elbow - shoulder), y - baseline, z, joint, direction)
+        x *= side
+    return x, y, z
+
+
+def first_person_spider_vertex(vertex):
+    x, y, z = vertex
+    px, py, pz = pose_spider_vertex(vertex)
+    if abs(x) >= .145 and .75 <= y <= 1.04 and abs(z) <= .03:
+        baseline = .783 if y < .84 else .888 if y < .94 else .993
+        dx, dy, dz = {
+            .783: (.06, .097, .091),
+            .888: (.036, .057, .026),
+            .993: (0, .012, .016),
+        }[baseline]
+        px += dx if x > 0 else -dx
+        py += dy
+        pz += dz
+    return px, py, pz
+
+
+def is_spider_arm(indices, positions, start):
+    return all(abs(positions[index][0]) >= .145 and .75 <= positions[index][1] <= 1.04
+               and abs(positions[index][2]) <= .03 for index in indices[start:start + 3])
+
+
+def export_obj(name, positions, uv, indices, path, arm_only=False, source_positions=None):
+    floor = min(y for _, y, _ in positions)
+    selection = source_positions or positions
+    used = sorted({index for start in range(0, len(indices), 3)
+                   if not arm_only or is_spider_arm(indices, selection, start)
+                   for index in indices[start:start + 3]})
+    remap = {old: new + 1 for new, old in enumerate(used)}
+    lines = [f'o {name}']
+    lines.extend(f'v {positions[index][0]:.6f} {positions[index][1]-floor:.6f} {positions[index][2]:.6f}'
+                 for index in used)
+    lines.extend(f'vt {uv[index][0]:.6f} {1-uv[index][1]:.6f}' for index in used)
+    lines.append('s off')
+    for start in range(0, len(indices), 3):
+        if arm_only and not is_spider_arm(indices, selection, start):
+            continue
+        lines.append('f ' + ' '.join(f'{remap[index]}/{remap[index]}' for index in indices[start:start + 3]))
+    path.write_text('\n'.join(lines) + '\n', encoding='ascii')
+
+
 def export(name):
     source = ROOT / 'All_In_sect models' / name / f'{name}.glb'
     vertices, uv, indices, texture = load_model(source)
-    posed = [pose_vertex(vertex) for vertex in vertices]
-    floor = min(y for _, y, _ in posed)
-    # OBJ is right-handed like glTF. Unity converts it to its left-handed coordinates.
-    lines = [f'o {name}_Seated']
-    lines.extend(f'v {x:.6f} {y-floor:.6f} {z:.6f}' for x, y, z in posed)
-    lines.extend(f'vt {u:.6f} {1-v:.6f}' for u, v in uv)
-    lines.append('s off')
-    for start in range(0, len(indices), 3):
-        lines.append('f ' + ' '.join(f'{i+1}/{i+1}' for i in indices[start:start + 3]))
-    (OUTPUT / f'{name}_Seated.obj').write_text('\n'.join(lines) + '\n', encoding='ascii')
+    pose = pose_spider_vertex if name == 'SPIDER_Grandpa' else pose_vertex
+    posed = [pose(vertex) for vertex in vertices]
+    export_obj(f'{name}_Seated', posed, uv, indices, OUTPUT / f'{name}_Seated.obj')
+    if name == 'SPIDER_Grandpa':
+        first_person = [first_person_spider_vertex(vertex) for vertex in vertices]
+        export_obj(f'{name}_FirstPersonArms', first_person, uv, indices,
+                   OUTPUT / f'{name}_FirstPersonArms.obj', arm_only=True, source_positions=vertices)
     (OUTPUT / f'{name}_Palette.png').write_bytes(texture)
 
 
 if __name__ == '__main__':
     OUTPUT.mkdir(parents=True, exist_ok=True)
-    for character in ('ANT_Starter', 'FLY_OfficeWorker'):
+    for character in ('ANT_Starter', 'FLY_OfficeWorker', 'SPIDER_Grandpa'):
         export(character)

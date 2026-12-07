@@ -45,8 +45,13 @@ namespace AllInSect
         public void UseSeat(int index)
         {
             seat = index;
-            room.seatedCharacters[0].SetActive(seat != 0);
-            room.seatedCharacters[1].SetActive(seat != 1);
+            for (int i = 0; i < room.seatedCharacters.Length; i++)
+            {
+                room.seatedCharacters[i].SetActive(seat != i);
+                if (room.firstPersonCharacters != null && i < room.firstPersonCharacters.Length &&
+                    room.firstPersonCharacters[i] != null)
+                    room.firstPersonCharacters[i].SetActive(seat == i);
+            }
             yaw = 0;
             pitch = 0;
             camera.transform.position = room.viewpoints[seat].position;

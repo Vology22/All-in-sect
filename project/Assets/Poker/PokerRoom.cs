@@ -9,5 +9,6 @@ namespace AllInSect
         [Min(0)] public float holeCardDistance = .39f;
         public Transform[] viewpoints;
         public GameObject[] seatedCharacters;
+        public GameObject[] firstPersonCharacters;
     }
 }
