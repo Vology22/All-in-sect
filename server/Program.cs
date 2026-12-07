@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Net;
 using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.Mvc;
 
 bool lanMode = args.Contains("--lan", StringComparer.Ordinal);
 var builder = WebApplication.CreateBuilder(args.Where(argument => argument != "--lan").ToArray());
@@ -41,6 +43,13 @@ builder.Services.AddRateLimiter(options =>
 var app = builder.Build();
 var store = app.Services.GetRequiredService<PlayerStore>();
 var rooms = app.Services.GetRequiredService<PokerRooms>();
+if (!lanMode)
+{
+    app.UseForwardedHeaders(new ForwardedHeadersOptions
+    {
+        ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto
+    });
+}
 app.UseRateLimiter();
 
 if (lanMode)
@@ -104,7 +113,8 @@ app.MapPost("/table/controls", (HttpContext context, TableControls input) => Wit
 app.MapGet("/table/chat", (HttpContext context, long? after) => WithPlayer(context, player => rooms.ReadChat(player, after ?? 0)));
 app.MapPost("/table/chat", (HttpContext context, ChatInput input) => WithPlayer(context, player => rooms.WriteChat(player, input.Text)));
 app.MapGet("/table/voice", (HttpContext context, long? after) => WithPlayer(context, player => rooms.ReadVoice(player, after ?? 0)));
-app.MapPost("/table/voice", (HttpContext context, VoiceInput input) => WithPlayer(context, player => rooms.WriteVoice(player, input.Samples)));
+app.MapPost("/table/voice", (HttpContext context, VoiceInput input) => WithPlayer(context, player => rooms.WriteVoice(player, input.Samples)))
+    .WithMetadata(new RequestSizeLimitAttribute(16 * 1024));
 app.MapPost("/leave", (HttpContext context) => WithPlayer(context, rooms.Leave));
 using var parent = lanMode ? WatchParent(builder.Configuration.GetValue<int>("LanParentPid"), app.Lifetime) : null;
 if (!app.Lifetime.ApplicationStopping.IsCancellationRequested)
@@ -169,7 +179,7 @@ record Registration(string? Email, string? Username, string? Password);
 record Login(string? Email, string? Password);
 record BrsInput(string? Token);
 record Join(string? RoomId, string? Character);
-record TableControls(bool Hide, bool Looking, float Yaw, float Pitch);
+record TableControls(bool Hide, bool Looking, float Yaw, float Pitch, int? PingMs);
 record ChatInput(string? Text);
 record VoiceInput(byte[]? Samples);
 record Move(string? Kind, int Amount, long Version);

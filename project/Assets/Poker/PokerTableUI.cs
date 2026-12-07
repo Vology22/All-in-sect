@@ -22,7 +22,7 @@ namespace AllInSect
         private Button joinButton, menuButton, leaveButton, foldButton, callButton, raiseButton, allInButton, confirmRaise;
         private Slider raiseSlider;
         private TMP_InputField raiseInput;
-        private Image lookKey, peekKey, hideKey;
+        private Image lookKey, peekKey, hideKey, guideKey, playersKey;
         private PokerTableClient.TableState table;
         private bool busy, selectingRaise;
 
@@ -72,16 +72,20 @@ namespace AllInSect
             tableMessage.text = message ?? "";
             ShowBoard(state.board);
             RenderActions();
+            if (scoreboard.activeSelf) RenderScoreboard(state);
         }
 
         internal void ShowControls(bool turning, bool peeking, bool hiding)
         {
-            lookKey.color = turning ? Gold : Raised;
-            peekKey.color = peeking ? Gold : Raised;
-            hideKey.color = hiding ? Gold : Raised;
-            lookKey.GetComponentInChildren<TMP_Text>().color = turning ? Ink : PaleGold;
-            peekKey.GetComponentInChildren<TMP_Text>().color = peeking ? Ink : PaleGold;
-            hideKey.GetComponentInChildren<TMP_Text>().color = hiding ? Ink : PaleGold;
+            HighlightHint(lookKey, turning);
+            HighlightHint(peekKey, peeking);
+            HighlightHint(hideKey, hiding);
+        }
+
+        private static void HighlightHint(Image key, bool active)
+        {
+            key.color = active ? Gold : Raised;
+            key.GetComponentInChildren<TMP_Text>().color = active ? Ink : PaleGold;
         }
 
         private void RenderActions()
@@ -243,20 +247,23 @@ namespace AllInSect
             Anchor(tableMessage.rectTransform, new Vector2(.5f, 0), new Vector2(0, 110), new Vector2(700, 40));
             tableMessage.textWrappingMode = TextWrappingModes.Normal;
             BuildActions();
+            BuildTablePanels();
         }
 
         private void BuildHints()
         {
             var panel = Panel(tableRoot.transform, "Controls guide", Surface);
-            Anchor(panel.rectTransform, new Vector2(1, 0), new Vector2(-26, 24), new Vector2(243, 181));
+            Anchor(panel.rectTransform, new Vector2(1, 0), new Vector2(-26, 24), new Vector2(243, 249));
             var title = Text(panel.transform, "Controls", "AT THE TABLE", 13, Gold);
-            Anchor(title.rectTransform, Vector2.zero, new Vector2(15, 147), new Vector2(210, 24));
+            Anchor(title.rectTransform, Vector2.zero, new Vector2(15, 215), new Vector2(210, 24));
             title.fontStyle = FontStyles.Bold;
             title.characterSpacing = 3;
-            lookKey = Hint(panel.transform, "RMB", "Hold to look around", 111);
-            Hint(panel.transform, "WHEEL", "Zoom table", 77);
-            peekKey = Hint(panel.transform, "SPACE", "Hold to peek", 43);
-            hideKey = Hint(panel.transform, "X", "Hold to hide at reveal", 9);
+            lookKey = Hint(panel.transform, "RMB", "Hold to look around", 179);
+            Hint(panel.transform, "WHEEL", "Zoom table", 145);
+            peekKey = Hint(panel.transform, "SPACE", "Hold to peek", 111);
+            hideKey = Hint(panel.transform, "X", "Hold to hide at reveal", 77);
+            guideKey = Hint(panel.transform, "Q", "Hand rankings", 43);
+            playersKey = Hint(panel.transform, "TAB", "Hold for player stats", 9);
         }
 
         private static Image Hint(Transform panel, string key, string description, int y)

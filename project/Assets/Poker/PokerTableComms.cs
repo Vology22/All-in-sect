@@ -12,20 +12,23 @@ namespace AllInSect
         private const int SampleRate = 16_000;
         private const int FrameSamples = 1_200;
         private const int FrameBytes = FrameSamples * 2;
+        private const int MaxBatchFrames = 4;
+        private const int CaptureQueueLimit = 6;
         private const string ChatRoute = "/table/chat";
         private const string VoiceRoute = "/table/voice";
         private readonly Dictionary<string, Speaker> speakers = new();
+        private readonly Queue<byte[]> outgoingVoice = new();
         private PokerTableUI ui;
         private Func<string, string, string, UnityWebRequest> createRequest;
         private bool connected, readingChat, sendingChat, readingVoice, sendingVoice, chatSynced;
         private bool voiceOn = true, voiceReady, talkingKey, micFailed, skipBacklog, capturedAudio;
         private long chatCursor, voiceCursor;
-        private float nextChat, nextVoice, nextSpeakerCleanup, micStarted, voiceErrorUntil;
+        private float nextChat, nextVoice, nextVoiceSend, nextSpeakerCleanup, micStarted, voiceErrorUntil;
         private string activeSpeaker;
         private float speakingUntil;
         private AudioClip microphone;
         private string micDevice;
-        private int readFrame, captureFrames;
+        private int readFrame, captureFrames, voiceBatchSize = 1;
         private float[] capture;
 
         internal void Initialize(PokerTableUI view, Func<string, string, string, UnityWebRequest> requestFactory)
@@ -47,10 +50,12 @@ namespace AllInSect
             connected = false;
             StopAllCoroutines();
             StopMicrophone();
+            outgoingVoice.Clear();
             ClearSpeakers();
             readingChat = sendingChat = readingVoice = sendingVoice = voiceReady = talkingKey = micFailed = chatSynced = false;
             chatCursor = voiceCursor = 0;
-            nextChat = nextVoice = voiceErrorUntil = 0;
+            nextChat = nextVoice = nextVoiceSend = voiceErrorUntil = 0;
+            voiceBatchSize = 1;
             if (ui != null) ui.ResetChat();
         }
 
@@ -66,9 +71,17 @@ namespace AllInSect
             {
                 talkingKey = wantsMic;
                 if (wantsMic) StartMicrophone();
-                else StopMicrophone();
+                else
+                {
+                    if (microphone != null && voiceOn && voiceReady) CaptureVoice(now, flush: true);
+                    StopMicrophone();
+                }
             }
             if (microphone != null) CaptureVoice(now);
+            if (voiceOn && voiceReady && !sendingVoice && outgoingVoice.Count > 0 && now >= nextVoiceSend)
+                StartCoroutine(PostVoice());
+
+            foreach (var speaker in speakers.Values) speaker.UpdatePlayback(now);
 
             if (now >= nextSpeakerCleanup)
             {
@@ -98,6 +111,7 @@ namespace AllInSect
             else
             {
                 StopMicrophone();
+                outgoingVoice.Clear();
                 ClearSpeakers();
             }
         }
@@ -148,17 +162,23 @@ namespace AllInSect
         private IEnumerator PollVoice()
         {
             readingVoice = true;
+            float started = Time.unscaledTime;
             using var request = createRequest("GET", $"{VoiceRoute}?after={voiceCursor}", null);
             request.timeout = 2;
             yield return request.SendWebRequest();
             readingVoice = false;
             voiceReady = request.result == UnityWebRequest.Result.Success;
-            nextVoice = Time.unscaledTime + (voiceReady ? .085f : 1.5f);
-            if (!voiceReady) yield break;
+            nextVoice = voiceReady ? started + .055f : Time.unscaledTime + 1.5f;
+            if (!voiceReady)
+            {
+                outgoingVoice.Clear();
+                yield break;
+            }
 
             var reply = JsonUtility.FromJson<VoiceReply>(request.downloadHandler.text);
             if (reply?.frames == null) yield break;
             voiceCursor = reply.cursor;
+            voiceBatchSize = Mathf.Clamp(reply.maxBatchFrames, 1, MaxBatchFrames);
             if (!voiceOn) yield break;
             if (skipBacklog)
             {
@@ -202,7 +222,7 @@ namespace AllInSect
             capture = new float[captureFrames * microphone.channels];
         }
 
-        private void CaptureVoice(float now)
+        private void CaptureVoice(float now, bool flush = false)
         {
             int write = Microphone.GetPosition(micDevice);
             if (write <= 0 && now - micStarted > 1.2f && (!capturedAudio || !Microphone.IsRecording(micDevice)))
@@ -211,23 +231,36 @@ namespace AllInSect
                 micFailed = true;
                 return;
             }
-            if (write < 0 || sendingVoice) return;
+            if (write < 0) return;
 
             int total = microphone.samples;
             int available = (write - readFrame + total) % total;
-            if (available < captureFrames) return;
-            if (available > captureFrames * 3)
-                readFrame = (write - captureFrames + total) % total;
-            var samples = new byte[FrameBytes];
-            if (!microphone.GetData(capture, readFrame)) return;
-            capturedAudio = true;
-            readFrame = (readFrame + captureFrames) % total;
+            if (available > captureFrames * CaptureQueueLimit)
+            {
+                available = captureFrames * CaptureQueueLimit;
+                readFrame = (write - available + total) % total;
+            }
+            while (available >= captureFrames || flush && available > 0)
+            {
+                if (!microphone.GetData(capture, readFrame)) return;
+                int validFrames = Mathf.Min(available, captureFrames);
+                capturedAudio = true;
+                readFrame = (readFrame + validFrames) % total;
+                available -= validFrames;
+                if (outgoingVoice.Count == CaptureQueueLimit) outgoingVoice.Dequeue();
+                outgoingVoice.Enqueue(EncodeVoice(validFrames));
+            }
+        }
 
+        private byte[] EncodeVoice(int validFrames)
+        {
+            var samples = new byte[FrameBytes];
             int channels = microphone.channels;
             for (int i = 0; i < FrameSamples; i++)
             {
                 int start = i * captureFrames / FrameSamples;
-                int end = Mathf.Max(start + 1, (i + 1) * captureFrames / FrameSamples);
+                if (start >= validFrames) break;
+                int end = Mathf.Min(validFrames, Mathf.Max(start + 1, (i + 1) * captureFrames / FrameSamples));
                 float sum = 0;
                 for (int frame = start * channels; frame < end * channels; frame++)
                     sum += capture[frame];
@@ -235,12 +268,20 @@ namespace AllInSect
                 samples[2 * i] = (byte)value;
                 samples[2 * i + 1] = (byte)(value >> 8);
             }
-            StartCoroutine(PostVoice(samples));
+            return samples;
         }
 
-        private IEnumerator PostVoice(byte[] samples)
+        private IEnumerator PostVoice()
         {
             sendingVoice = true;
+            int count = Mathf.Min(voiceBatchSize, outgoingVoice.Count);
+            var samples = count == 1 ? outgoingVoice.Dequeue() : new byte[count * FrameBytes];
+            if (count > 1)
+            {
+                for (int i = 0; i < count; i++)
+                    Buffer.BlockCopy(outgoingVoice.Dequeue(), 0, samples, i * FrameBytes, FrameBytes);
+            }
+            nextVoiceSend = Time.unscaledTime + .045f * count;
             using var request = createRequest("POST", VoiceRoute,
                 JsonUtility.ToJson(new VoiceInput { samples = Convert.ToBase64String(samples) }));
             request.timeout = 2;
@@ -272,7 +313,7 @@ namespace AllInSect
         [Serializable] private sealed class ChatReply { public ChatMessage[] messages; }
         [Serializable] private sealed class ChatMessage { public long id; public string name, text; }
         [Serializable] private sealed class VoiceInput { public string samples; }
-        [Serializable] private sealed class VoiceReply { public long cursor; public VoiceFrame[] frames; }
+        [Serializable] private sealed class VoiceReply { public long cursor; public int maxBatchFrames; public VoiceFrame[] frames; }
         [Serializable] private sealed class VoiceFrame { public string name, samples; }
 
         private sealed class Speaker : IDisposable
@@ -280,7 +321,8 @@ namespace AllInSect
             private readonly Queue<float> samples = new();
             private readonly AudioSource source;
             private readonly AudioClip clip;
-            private bool needsPreroll = true;
+            private bool buffering = true;
+            private float pendingSince;
             public float LastHeard { get; private set; }
 
             public Speaker(Transform parent, string name)
@@ -301,16 +343,23 @@ namespace AllInSect
                 float gain = GameSession.VoiceVolume / 32768f;
                 lock (samples)
                 {
-                    if (needsPreroll)
-                    {
-                        for (int i = 0; i < FrameSamples; i++) samples.Enqueue(0);
-                        needsPreroll = false;
-                    }
-                    while (samples.Count > FrameSamples * 3) samples.Dequeue();
+                    if (samples.Count == 0) pendingSince = now;
+                    while (samples.Count + FrameSamples > FrameSamples * 7) samples.Dequeue();
                     for (int i = 0; i < bytes.Length; i += 2)
                         samples.Enqueue(Mathf.Clamp(unchecked((short)(bytes[i] | bytes[i + 1] << 8)) * gain, -1, 1));
                 }
                 LastHeard = now;
+            }
+
+            public void UpdatePlayback(float now)
+            {
+                lock (samples)
+                {
+                    if (buffering && (samples.Count >= FrameSamples * 3 ||
+                        samples.Count > 0 && now - pendingSince >= .18f))
+                        buffering = false;
+                    if (buffering) return;
+                }
                 if (!source.isPlaying) source.Play();
             }
 
@@ -318,10 +367,10 @@ namespace AllInSect
             {
                 lock (samples)
                 {
-                    int count = Math.Min(data.Length, samples.Count);
+                    int count = buffering ? 0 : Math.Min(data.Length, samples.Count);
                     for (int i = 0; i < count; i++) data[i] = samples.Dequeue();
                     Array.Clear(data, count, data.Length - count);
-                    if (count < data.Length) needsPreroll = true;
+                    if (samples.Count == 0) buffering = true;
                 }
             }
 

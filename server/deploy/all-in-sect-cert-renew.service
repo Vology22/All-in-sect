@@ -1,0 +1,8 @@
+[Unit]
+Description=Renew the All-in-sect HTTPS certificate
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/all-in-sect-certbot/bin/certbot renew --quiet --no-random-sleep-on-renew --cert-name 194.226.54.176 --deploy-hook "systemctl reload nginx"

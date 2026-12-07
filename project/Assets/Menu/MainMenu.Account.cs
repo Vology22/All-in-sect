@@ -155,6 +155,7 @@ namespace AllInSect
         private IEnumerator PollLobby(string token)
         {
             var address = GameSession.Address;
+            int timeout = GameSession.IsLan ? 8 : 20;
             if (string.IsNullOrEmpty(token))
             {
                 yield return AccountRequest(address, "GET", "/online", null, "", body =>
@@ -171,7 +172,7 @@ namespace AllInSect
                         if (token != GameSession.SessionToken || accountBusy) return;
                         profile = JsonUtility.FromJson<AccountProfile>(body);
                         RefreshLobbyView();
-                    }, (status, message) => SessionFailure(token, status, message));
+                    }, (status, message) => SessionFailure(token, status, message), timeout: timeout);
 
                 if (token == GameSession.SessionToken && address == GameSession.Address)
                     yield return AccountRequest(address, "GET", "/rooms", null, token, body =>
@@ -181,7 +182,7 @@ namespace AllInSect
                         rooms = lobby.rooms ?? Array.Empty<RoomInfo>();
                         onlineLabel.text = $"{(GameSession.IsLan ? "LAN" : "ONLINE")}  {lobby.online}";
                         RefreshLobbyView();
-                    }, (status, message) => SessionFailure(token, status, message));
+                    }, (status, message) => SessionFailure(token, status, message), timeout: timeout);
             }
             lobbyPending = false;
         }
@@ -208,6 +209,14 @@ namespace AllInSect
             }
             else
             {
+                if (GameSession.IsLan && CanReconnect(status))
+                {
+                    LanServerHost.Stop();
+                    GameSession.RecordConnectionLoss("The LAN host is no longer reachable.");
+                    ResetLobby();
+                    ShowHomeWithNotice();
+                    return;
+                }
                 onlineLabel.text = "OFFLINE";
                 if (currentView == playView) lobbyMessage.text = message;
                 if (!GameSession.IsLan && CanReconnect(status))
@@ -372,11 +381,10 @@ namespace AllInSect
         }
 
         private static IEnumerator AccountRequest(string address, string method, string route, string body, string token,
-            Action<string> success, Action<long, string> failure, Action done = null)
+            Action<string> success, Action<long, string> failure, Action done = null, int timeout = 20)
         {
-            using var request = new UnityWebRequest(address + route, method) { timeout = 20, redirectLimit = 0 };
+            using var request = new UnityWebRequest(address + route, method) { timeout = timeout, redirectLimit = 0 };
             request.downloadHandler = new DownloadHandlerBuffer();
-            OnlineConnection.ConfigureTls(request, address);
             if (body != null)
             {
                 request.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(body));

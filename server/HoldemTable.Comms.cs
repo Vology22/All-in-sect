@@ -2,6 +2,9 @@ sealed partial class HoldemTable
 {
     private const int ChatLimit = 48;
     private const int VoicePacketBytes = 2_400;
+    private const int VoiceBatchLimit = 4;
+    private const int VoiceFrameIntervalMs = 40;
+    private const int VoiceBurstMs = VoiceBatchLimit * VoiceFrameIntervalMs;
     private const int VoiceLifetimeMs = 850;
     private readonly Queue<ChatMessage> chatMessages = new();
     private readonly Queue<VoiceFrame> voiceFrames = new();
@@ -43,6 +46,7 @@ sealed partial class HoldemTable
             return new
             {
                 cursor = voiceId,
+                maxBatchFrames = VoiceBatchLimit,
                 frames = voiceFrames.Where(frame => frame.Id > after && frame.Sender != playerId)
                     .Select(frame => new { frame.Name, frame.Samples }).ToArray()
             };
@@ -51,17 +55,24 @@ sealed partial class HoldemTable
 
     public object WriteVoice(long playerId, byte[]? samples)
     {
-        if (samples?.Length != VoicePacketBytes)
+        if (samples == null || samples.Length < VoicePacketBytes ||
+            samples.Length > VoiceBatchLimit * VoicePacketBytes || samples.Length % VoicePacketBytes != 0)
             throw new TableError("Invalid voice frame.", 400);
 
         lock (gate)
         {
             var seat = FindSeat(playerId);
             var now = Environment.TickCount64;
-            if (now < seat.NextVoiceAt) throw new TableError("Voice frames are arriving too quickly.", 429);
-            seat.NextVoiceAt = now + 40;
+            int count = samples.Length / VoicePacketBytes;
+            long next = Math.Max(seat.NextVoiceAt, now - VoiceBurstMs) + count * VoiceFrameIntervalMs;
+            if (next > now) throw new TableError("Voice frames are arriving too quickly.", 429);
+            seat.NextVoiceAt = next;
             PruneVoice(now);
-            voiceFrames.Enqueue(new VoiceFrame(++voiceId, now, playerId, seat.Name, samples));
+            for (int offset = 0; offset < samples.Length; offset += VoicePacketBytes)
+            {
+                var frame = count == 1 ? samples : samples.AsSpan(offset, VoicePacketBytes).ToArray();
+                voiceFrames.Enqueue(new VoiceFrame(++voiceId, now, playerId, seat.Name, frame));
+            }
             return new { sent = true };
         }
     }

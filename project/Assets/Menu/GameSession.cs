@@ -9,7 +9,7 @@ namespace AllInSect
     {
         public const string MenuScene = "MainMenu";
         public const string TableScene = "SampleScene";
-        public const string OnlineAddress = "https://web01-mmcs.sfedu.ru";
+        public const string OnlineAddress = "https://194.226.54.176";
         public const int LanPort = 7777;
 
         private const string AccountTokenKey = "allinsect.accountToken";
@@ -22,6 +22,7 @@ namespace AllInSect
 
         private static bool autoJoin, returnToLobby;
         private static string lanAddress, lanToken, onlineRoute;
+        private static string connectionNotice;
 
         public static bool IsLan { get; private set; }
         public static string Address => (IsLan ? lanAddress : onlineRoute) ?? "";
@@ -40,6 +41,7 @@ namespace AllInSect
             autoJoin = returnToLobby = false;
             CharacterId = null;
             onlineRoute = null;
+            connectionNotice = null;
             ClearLanSession();
         }
 
@@ -150,6 +152,26 @@ namespace AllInSect
             var value = returnToLobby;
             returnToLobby = false;
             return value;
+        }
+
+        internal static void RecordConnectionLoss(string notice)
+        {
+            if (IsLan)
+            {
+                ClearLanSession();
+                IsLan = false;
+            }
+            else onlineRoute = null;
+            RoomId = CharacterId = null;
+            autoJoin = returnToLobby = false;
+            connectionNotice = notice;
+        }
+
+        internal static string ConsumeConnectionNotice()
+        {
+            var notice = connectionNotice;
+            connectionNotice = null;
+            return notice;
         }
 
         public static void ApplySettings()

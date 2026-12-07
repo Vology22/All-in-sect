@@ -192,7 +192,7 @@ namespace AllInSect
                 if (ownCardsVisible && localRig != null)
                 {
                     own[j].Face(peek > .12f ? ownFaces[j] : Texture("BACK"));
-                    own[j].Target(localRig.CardPosition(j), localRig.CardRotation(j));
+                    own[j].TargetInHand(localRig.CardPosition(j), localRig.CardRotation(j), j);
                 }
                 own[j].Tick(now, dt);
                 own[j].SetVisible(peek > .04f);
@@ -213,7 +213,7 @@ namespace AllInSect
                     if (player.HasCards && player.Revealed)
                         card.Target(TableCardPosition(player, j), Quaternion.Euler(90, player.Seat.eulerAngles.y, 0));
                     else if (player.HasCards && player.Rig != null)
-                        card.Target(player.Rig.CardPosition(j), player.Rig.CardRotation(j));
+                        card.TargetInHand(player.Rig.CardPosition(j), player.Rig.CardRotation(j), j);
                     card.Tick(now, dt);
                     card.SetVisible(player.Revealed || player.Lift > .10f);
                 }
@@ -374,6 +374,13 @@ namespace AllInSect
                 if (discarding) return;
                 position = target;
                 rotation = facing;
+            }
+
+            public void TargetInHand(Vector3 target, Quaternion facing, int layer)
+            {
+                // Separate the overlapping planes by one texel at the card's physical width.
+                float depth = node.localScale.x / (face != null ? face.width : 512);
+                Target(target - facing * Vector3.forward * (layer * depth), facing);
             }
 
             public void Rest(Vector3 target, Quaternion facing)

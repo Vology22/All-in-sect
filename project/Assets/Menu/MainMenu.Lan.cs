@@ -138,7 +138,7 @@ namespace AllInSect
                     OpenSelectedLobby();
                 }, (status, error) => lanMessage.text = status == 0
                     ? $"Could not reach the host on port {port}. Check the address and the host's firewall."
-                    : error, done);
+                    : error, done, timeout: 8);
         }
 
         private bool TryLanName(out string name)

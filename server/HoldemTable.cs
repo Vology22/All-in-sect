@@ -85,6 +85,11 @@ sealed partial class HoldemTable(PlayerStore store)
             seat.Looking = controls.Looking;
             seat.Yaw = float.IsFinite(controls.Yaw) ? Math.Clamp(controls.Yaw, -112, 112) : 0;
             seat.Pitch = float.IsFinite(controls.Pitch) ? Math.Clamp(controls.Pitch, -44, 49) : 0;
+            if (controls.PingMs is > 0 and <= 5000)
+            {
+                seat.PingMs = controls.PingMs.Value;
+                seat.PingAt = Environment.TickCount64;
+            }
             return new { applied = true };
         }
     }
@@ -338,7 +343,14 @@ sealed partial class HoldemTable(PlayerStore store)
         {
             seat.Stack = settled[seat.Player.Id];
             seat.Won = awards[seat.Index];
-            seat.Combination = showdown && scores.TryGetValue(seat.Index, out int score) ? HandRank.Describe(score) : "";
+            if (seat.Won > 0 || !showdown && live.Length == 1 && live[0] == seat)
+                seat.HandsWon++;
+            if (showdown && scores.TryGetValue(seat.Index, out int score))
+            {
+                seat.BestRank = Math.Max(seat.BestRank, score);
+                seat.Combination = HandRank.Describe(score);
+            }
+            else seat.Combination = "";
             seat.Committed = seat.StreetBet = 0;
             seat.ExposeCards = false;
         }
@@ -441,6 +453,9 @@ sealed partial class HoldemTable(PlayerStore store)
                 hasCards = player.InHand && !player.Folded, player.Folded, player.Combination, player.Won,
                 looking = HandRunning && player.InHand && !player.Folded && player.Looking,
                 player.Yaw, player.Pitch,
+                player.HandsWon,
+                pingMs = now - player.PingAt < 6_000 && player.PingMs > 0 ? (int?)player.PingMs : null,
+                bestHand = player.BestRank > 0 ? HandRank.Describe(player.BestRank) : null,
                 shownCards = player.ExposeCards ? player.Cards.Select(CardName).ToArray() : []
             }).ToArray()
         };
@@ -468,6 +483,8 @@ sealed partial class HoldemTable(PlayerStore store)
         public int Stack = balance, StreetBet, Committed, LastActedAt = -1, Won;
         public int Available => Stack + StreetBet;
         public string Combination = "";
+        public int HandsWon, BestRank, PingMs;
+        public long PingAt;
         public float Yaw, Pitch;
         public long NextChatAt, NextVoiceAt;
         public int[] Cards = [];

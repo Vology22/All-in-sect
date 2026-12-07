@@ -15,6 +15,7 @@ namespace AllInSect
         [SerializeField] private GameObject brsView;
         [SerializeField] private GameObject settingsView;
         [SerializeField] private GameObject rulesView;
+        [SerializeField] private TMP_Text connectionNotice;
 
         [Header("Settings")]
         [SerializeField] private Slider volumeSlider;
@@ -39,7 +40,7 @@ namespace AllInSect
             lanNameInput.SetTextWithoutNotify(GameSession.LanName.Length > 0
                 ? GameSession.LanName : $"Player{UnityEngine.Random.Range(100, 999)}");
             if (GameSession.ConsumeLobby() && !string.IsNullOrEmpty(GameSession.SessionToken)) OpenSelectedLobby();
-            else Show(mainView);
+            else ShowHomeWithNotice();
         }
 
         private void Update()
@@ -51,6 +52,7 @@ namespace AllInSect
 
         private void Show(GameObject view)
         {
+            if (view != mainView && connectionNotice != null) connectionNotice.text = "";
             EventSystem.current?.SetSelectedGameObject(null);
             foreach (var page in pages)
                 page.SetActive(page == view);
@@ -60,6 +62,13 @@ namespace AllInSect
         public void OpenHome()
         {
             if (!accountBusy) Show(mainView);
+        }
+
+        private void ShowHomeWithNotice()
+        {
+            Show(mainView);
+            var notice = GameSession.ConsumeConnectionNotice();
+            if (connectionNotice != null) connectionNotice.text = notice ?? "";
         }
 
         public void OpenRules() => Show(rulesView);

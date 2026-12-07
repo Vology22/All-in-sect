@@ -9,15 +9,17 @@ namespace AllInSect
 {
     public sealed class PokerTableClient : MonoBehaviour
     {
+        private const float ConnectionTimeout = 8f;
         private string token, server, message;
         private bool seated, busy, looking, hiding, sentLooking, sentHiding, controlsPending, lookLocked;
+        private bool monitorConnection, returningToMenu;
         private TableState table;
         private PokerStage stage;
         private PokerTableUI ui;
         private PokerTableComms comms;
         private UnityWebRequest refresh;
-        private float nextRefresh, nextControls;
-        private int sentYaw, sentPitch;
+        private float nextRefresh, nextControls, lastServerReply, nextPingReport;
+        private int sentYaw, sentPitch, pingMs;
 
         [SerializeField] private PokerRoom room;
 
@@ -37,13 +39,21 @@ namespace AllInSect
 
         private void Update()
         {
-            if (stage == null) return;
+            if (stage == null || returningToMenu) return;
+            if (monitorConnection && Time.unscaledTime - lastServerReply >= ConnectionTimeout)
+            {
+                ReturnAfterConnectionLoss(seated ? "Connection to the server was lost." : "The server did not respond in time.");
+                return;
+            }
             if (seated && Application.isFocused)
             {
                 if (!ui.ChatOpen && !ui.EditingAmount && Input.GetKeyDown(KeyCode.Return)) ui.OpenChat();
                 if (ui.ChatOpen && Input.GetKeyDown(KeyCode.Escape)) ui.CloseChat();
             }
             bool editing = ui.EditingAmount || ui.EditingChat;
+            bool shortcuts = seated && Application.isFocused && !editing;
+            if (shortcuts && Input.GetKeyDown(KeyCode.Q)) ui.ToggleHandGuide();
+            ui.UpdateTablePanels(shortcuts && Input.GetKey(KeyCode.Tab));
             bool turning = seated && Application.isFocused && !editing && Input.GetMouseButton(1);
             if (lookLocked != turning)
             {
@@ -64,8 +74,9 @@ namespace AllInSect
             int yaw = Mathf.RoundToInt(stage.HeadYaw);
             int pitch = Mathf.RoundToInt(stage.HeadPitch);
             if (!controlsPending && Time.unscaledTime >= nextControls
-                && (looking != sentLooking || hiding != sentHiding || yaw != sentYaw || pitch != sentPitch))
-                StartCoroutine(SendControls(looking, hiding, yaw, pitch));
+                && (looking != sentLooking || hiding != sentHiding || yaw != sentYaw || pitch != sentPitch
+                    || pingMs > 0 && Time.unscaledTime >= nextPingReport))
+                StartCoroutine(SendControls(looking, hiding, yaw, pitch, pingMs));
             if (!busy && refresh == null && Time.unscaledTime >= nextRefresh)
                 StartCoroutine(Request("GET", "/table", null, ReadTable));
         }
@@ -79,7 +90,7 @@ namespace AllInSect
 
         private void Join()
         {
-            if (busy || seated) return;
+            if (busy || seated || monitorConnection) return;
             server = GameSession.Address;
             message = null;
             token = GameSession.SessionToken;
@@ -91,6 +102,8 @@ namespace AllInSect
                 return;
             }
 
+            monitorConnection = true;
+            lastServerReply = Time.unscaledTime;
             Send("POST", "/join", JsonUtility.ToJson(new JoinRequest
             {
                 roomId = GameSession.RoomId, character = GameSession.CharacterId
@@ -105,14 +118,25 @@ namespace AllInSect
 
         private void ReturnToLobby()
         {
+            if (returningToMenu) return;
+            returningToMenu = true;
             GameSession.RequestLobby();
             SceneManager.LoadScene(GameSession.MenuScene);
         }
 
-        private void ReadTable(string body)
+        private void ReturnAfterConnectionLoss(string notice)
         {
-            var state = JsonUtility.FromJson<TableState>(body);
-            if (state == null || table != null && state.version < table.version) return;
+            if (returningToMenu) return;
+            returningToMenu = true;
+            ClearSeat();
+            if (GameSession.IsLan) LanServerHost.Stop();
+            GameSession.RecordConnectionLoss(notice);
+            SceneManager.LoadScene(GameSession.MenuScene);
+        }
+
+        private void ReadTable(TableState state)
+        {
+            if (table != null && state.version < table.version) return;
             table = state;
             stage.Show(state);
         }
@@ -131,12 +155,12 @@ namespace AllInSect
             Send("POST", "/action", JsonUtility.ToJson(new MoveRequest { kind = kind, amount = amount, version = table.version }), ReadTable);
         }
 
-        private IEnumerator SendControls(bool peek, bool hide, int yaw, int pitch)
+        private IEnumerator SendControls(bool peek, bool hide, int yaw, int pitch, int ping)
         {
             controlsPending = true;
             nextControls = Time.unscaledTime + .10f;
             using var request = CreateRequest("POST", "/table/controls",
-                JsonUtility.ToJson(new ControlRequest { looking = peek, hide = hide, yaw = yaw, pitch = pitch }));
+                JsonUtility.ToJson(new ControlRequest { looking = peek, hide = hide, yaw = yaw, pitch = pitch, pingMs = ping }));
             yield return request.SendWebRequest();
             controlsPending = false;
             if (request.result == UnityWebRequest.Result.Success)
@@ -145,11 +169,12 @@ namespace AllInSect
                 sentHiding = hide;
                 sentYaw = yaw;
                 sentPitch = pitch;
+                nextPingReport = Time.unscaledTime + 1.5f;
             }
             else nextControls = Time.unscaledTime + .5f;
         }
 
-        private void Send(string method, string route, string body, Action<string> success)
+        private void Send(string method, string route, string body, Action<TableState> success)
         {
             if (busy) return;
             busy = true;
@@ -166,7 +191,6 @@ namespace AllInSect
             {
                 timeout = 5, redirectLimit = 0, downloadHandler = new DownloadHandlerBuffer()
             };
-            OnlineConnection.ConfigureTls(request, server);
             if (body != null)
             {
                 request.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(body));
@@ -176,12 +200,14 @@ namespace AllInSect
             return request;
         }
 
-        private IEnumerator Request(string method, string route, string body, Action<string> success)
+        private IEnumerator Request(string method, string route, string body, Action<TableState> success)
         {
             using var request = CreateRequest(method, route, body);
             bool isRefresh = method == "GET";
             if (isRefresh) refresh = request;
+            double started = Time.realtimeSinceStartupAsDouble;
             yield return request.SendWebRequest();
+            if (returningToMenu) yield break;
             if (isRefresh)
             {
                 if (refresh != request) yield break;
@@ -190,36 +216,64 @@ namespace AllInSect
             else busy = false;
             nextRefresh = Time.unscaledTime + .16f;
 
-            if (request.result == UnityWebRequest.Result.Success)
+            var reply = request.result == UnityWebRequest.Result.Success && route != "/leave"
+                ? DecodeTable(request.downloadHandler.text) : null;
+            bool available = reply != null || request.result == UnityWebRequest.Result.Success && route == "/leave";
+            if (available)
             {
+                lastServerReply = Time.unscaledTime;
+                if (isRefresh)
+                {
+                    int measured = Mathf.Clamp(Mathf.CeilToInt((float)((Time.realtimeSinceStartupAsDouble - started) * 1000)), 1, 5000);
+                    pingMs = pingMs > 0 ? Mathf.RoundToInt(Mathf.Lerp(pingMs, measured, .4f)) : measured;
+                }
                 if (!isRefresh || message == "Server unavailable. Retrying…") message = null;
-                success(request.downloadHandler.text);
+                success(reply);
             }
             else if (request.responseCode == 401)
             {
-                ClearSeat();
+                if (GameSession.IsLan) LanServerHost.Stop();
                 GameSession.ClearSession();
-                message = "Session expired. Reconnect from the main menu.";
+                ReturnAfterConnectionLoss("Session expired. Sign in again.");
+                yield break;
             }
             else if (request.responseCode == 404 && isRefresh)
             {
-                ClearSeat();
-                message = "Seat expired. Return to the lobby or try joining again.";
+                ReturnAfterConnectionLoss("This seat is no longer available.");
+                yield break;
             }
-            else if (request.result == UnityWebRequest.Result.ProtocolError)
+            else if (request.result == UnityWebRequest.Result.ProtocolError
+                && request.responseCode is >= 400 and < 500 and not 408)
             {
+                lastServerReply = Time.unscaledTime;
+                if (!seated) monitorConnection = false;
                 message = request.error;
                 if (request.downloadHandler.text.TrimStart().StartsWith("{", StringComparison.Ordinal))
                     message = JsonUtility.FromJson<ErrorReply>(request.downloadHandler.text)?.error ?? message;
             }
-            else message = seated ? "Server unavailable. Retrying…" : "Could not connect to the server.";
+            else
+            {
+                nextRefresh = Time.unscaledTime + .65f;
+                message = seated ? "Server unavailable. Retrying…" : "The server isn't responding…";
+            }
 
-            ui.Render(table, busy, message);
+            if (!returningToMenu) ui.Render(table, busy || monitorConnection && !seated, message);
+        }
+
+        private static TableState DecodeTable(string body)
+        {
+            if (string.IsNullOrEmpty(body) || !body.TrimStart().StartsWith("{", StringComparison.Ordinal)) return null;
+            try
+            {
+                var state = JsonUtility.FromJson<TableState>(body);
+                return state != null && !string.IsNullOrEmpty(state.street) && state.players != null ? state : null;
+            }
+            catch (ArgumentException) { return null; }
         }
 
         [Serializable] private sealed class JoinRequest { public string roomId, character; }
         [Serializable] private sealed class MoveRequest { public string kind; public int amount; public long version; }
-        [Serializable] private sealed class ControlRequest { public bool looking, hide; public int yaw, pitch; }
+        [Serializable] private sealed class ControlRequest { public bool looking, hide; public int yaw, pitch, pingMs; }
         [Serializable] private sealed class ErrorReply { public string error; }
 
         [Serializable]
@@ -236,8 +290,8 @@ namespace AllInSect
         [Serializable]
         internal sealed class TablePlayer
         {
-            public int index, stack, bet, won;
-            public string character, name, combination;
+            public int index, stack, bet, won, pingMs, handsWon;
+            public string character, name, combination, bestHand;
             public bool hasCards, folded, looking;
             public float yaw, pitch;
             public string[] shownCards = Array.Empty<string>();
