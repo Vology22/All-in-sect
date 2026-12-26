@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Net;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc;
@@ -36,9 +38,23 @@ builder.Services.AddHttpClient<BrsClient>(client =>
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(context =>
+        RateLimitPartition.GetTokenBucketLimiter(context.Connection.RemoteIpAddress?.ToString() ?? "",
+            _ => new TokenBucketRateLimiterOptions
+            {
+                TokenLimit = 240,
+                TokensPerPeriod = 120,
+                ReplenishmentPeriod = TimeSpan.FromSeconds(1),
+                QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
     options.AddPolicy("auth", context => RateLimitPartition.GetFixedWindowLimiter(
         context.Connection.RemoteIpAddress?.ToString() ?? "",
         _ => new FixedWindowRateLimiterOptions { PermitLimit = 12, Window = TimeSpan.FromMinutes(1) }));
+    options.AddPolicy("brs", context => RateLimitPartition.GetFixedWindowLimiter(
+        BrsRateLimitKey(context),
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 6, Window = TimeSpan.FromMinutes(5) }));
     options.AddPolicy("admin", context => RateLimitPartition.GetFixedWindowLimiter(
         context.Connection.RemoteIpAddress?.ToString() ?? "",
         _ => new FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromMinutes(1) }));
@@ -78,6 +94,7 @@ else
     {
         try
         {
+            store.ValidateRegistration(input.Email, input.Username, input.Password);
             var award = await brs.ImportAsync(input.BrsToken, context.RequestAborted);
             return Results.Ok(new { token = store.Register(input.Email, input.Username, input.Password, award) });
         }
@@ -94,7 +111,7 @@ else
             return Results.Ok(store.Profile(player));
         }
         catch (TableError error) { return Error(error); }
-    });
+    }).RequireRateLimiting("brs");
     app.MapPost("/chips/claim", (HttpContext context) => WithPlayer(context, player => new
     {
         chips = store.CreditWeekly(player.Id),
@@ -209,6 +226,14 @@ static string Token(HttpContext context)
 {
     var header = context.Request.Headers.Authorization.ToString();
     return header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ? header[7..] : "";
+}
+
+static string BrsRateLimitKey(HttpContext context)
+{
+    var token = Token(context);
+    return token.Length == 64
+        ? Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)))
+        : context.Connection.RemoteIpAddress?.ToString() ?? "";
 }
 
 static IResult Result(Func<object> operation)

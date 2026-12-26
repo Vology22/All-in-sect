@@ -27,8 +27,19 @@ namespace AllInSect
         public static bool IsLan { get; private set; }
         public static string Address => (IsLan ? lanAddress : onlineRoute) ?? "";
         public static string SessionToken => IsLan ? lanToken ?? "" : OnlineSessionToken;
-        internal static string OnlineSessionToken =>
-            PlayerPrefs.GetString(AccountServerKey) == OnlineAddress ? PlayerPrefs.GetString(AccountTokenKey, "") : "";
+        internal static string OnlineSessionToken
+        {
+            get
+            {
+                string token = AccountTokenStore.Read();
+                if (!string.IsNullOrEmpty(token) || PlayerPrefs.GetString(AccountServerKey) != OnlineAddress)
+                    return token;
+                token = PlayerPrefs.GetString(AccountTokenKey, "");
+                if (string.IsNullOrEmpty(token)) return "";
+                SaveAccount(token);
+                return AccountTokenStore.Read();
+            }
+        }
         public static string LanHostIp { get; private set; }
         public static string LanHostAddress { get; private set; }
         public static string LanName => PlayerPrefs.GetString(LanNameKey, "");
@@ -85,8 +96,9 @@ namespace AllInSect
 
         public static void SaveAccount(string token)
         {
-            PlayerPrefs.SetString(AccountServerKey, OnlineAddress);
-            PlayerPrefs.SetString(AccountTokenKey, token);
+            AccountTokenStore.Save(token);
+            PlayerPrefs.DeleteKey(AccountServerKey);
+            PlayerPrefs.DeleteKey(AccountTokenKey);
             PlayerPrefs.Save();
         }
 
@@ -113,6 +125,7 @@ namespace AllInSect
 
         internal static void ClearOnlineAccount()
         {
+            AccountTokenStore.Delete();
             PlayerPrefs.DeleteKey(AccountServerKey);
             PlayerPrefs.DeleteKey(AccountTokenKey);
             PlayerPrefs.Save();

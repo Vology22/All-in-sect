@@ -86,14 +86,20 @@ sealed partial class PlayerStore : IDisposable
 
     public void Dispose() => practiceDatabase?.Dispose();
 
-    public string Register(string? email, string? username, string? password, BrsAward award)
+    public void ValidateRegistration(string? email, string? username, string? password)
     {
-        var address = NormalizeEmail(email);
-        var name = NormalizeUsername(username);
+        NormalizeEmail(email);
+        NormalizeUsername(username);
         if (password is null || password.Length is < 10 or > 128)
             throw new TableError("Use a new game password of 10–128 characters.", 400);
+    }
 
-        return CreatePlayer(address, name, passwords.HashPassword(address, password), 0, award);
+    public string Register(string? email, string? username, string? password, BrsAward award)
+    {
+        ValidateRegistration(email, username, password);
+        var address = NormalizeEmail(email);
+        var name = NormalizeUsername(username);
+        return CreatePlayer(address, name, passwords.HashPassword(address, password!), 0, award);
     }
 
     public string RegisterGuest(string? username)

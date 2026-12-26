@@ -10,6 +10,15 @@
 /project/*.sln
 /project/*.slnx
 /project/*.user
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+*.db
+*.db-*
 *.blend[0-9]*
 __pycache__/
 .DS_Store
